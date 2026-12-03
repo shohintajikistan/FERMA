@@ -61,13 +61,13 @@ import kotlin.coroutines.resumeWithException
 private data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
 
 private fun parseSrt(content: String): List<SubtitleCue> {
-    val pattern = Regex("""(?m)(\\d{2}:\\d{2}:\\d{2}[,.]\\d{3})[ \\t]*-->[ \\t]*(\\d{2}:\\d{2}:\\d{2}[,.]\\d{3})[^\\r\\n]*\\r?\\n([\\s\\S]*?)(?=\\r?\\n\\s*\\r?\\n|$)""")
+    val pattern = Regex("""(?m)(\d{2}:\d{2}:\d{2}[,.]\d{3})[ \t]*-->[ \t]*(\d{2}:\d{2}:\d{2}[,.]\d{3})[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n\s*\r?\n|$)""")
     fun timestamp(value: String): Long {
         val parts = value.replace(',', '.').split(':')
         val seconds = parts[2].toDouble()
         return parts[0].toLong() * 3_600_000L + parts[1].toLong() * 60_000L + (seconds * 1000).toLong()
     }
-    return pattern.findAll(content.removePrefix("\\uFEFF")).mapNotNull { match ->
+    return pattern.findAll(content.removePrefix("\uFEFF")).mapNotNull { match ->
         val start = timestamp(match.groupValues[1])
         val end = timestamp(match.groupValues[2])
         val text = match.groupValues[3].replace(Regex("<[^>]+>"), "").trim()
