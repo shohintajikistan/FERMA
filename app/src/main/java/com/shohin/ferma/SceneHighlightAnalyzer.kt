@@ -9,7 +9,14 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
-data class SceneClip(val startMs: Long, val endMs: Long, val score: Double)
+data class SceneClip(
+    val startMs: Long,
+    val endMs: Long,
+    val score: Double,
+    val narrativeRole: String = "Эвристический фрагмент",
+    val narrativeReason: String = "Сюжетные данные отсутствуют",
+    val narrativeConfidence: Double = 0.0
+)
 
 /**
  * Teaser moment selector. Combines low-resolution visual activity with dialogue
@@ -40,6 +47,7 @@ object SceneHighlightAnalyzer {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, source)
+            val storyMap = NarrativeAnalysisEngine.analyze(cues, durationMs)
             val samples = mutableListOf<Pair<Long, Double>>()
             var previous: IntArray? = null
             var time = 0L
@@ -98,7 +106,17 @@ object SceneHighlightAnalyzer {
                     val dialogueDensity = (relatedCues.size.toDouble() / max(1.0, (end - start) / 1_000.0)).coerceAtMost(1.0)
                     val dialogueScore = (intrigueHits * 2.0 + punctuation * 0.7 + dialogueDensity * 3.0).coerceAtMost(10.0)
                     val combined = visualMean * 0.52 + visualPeak * 0.18 + dialogueScore * 2.2
-                    candidates += SceneClip(start, end, combined)
+                    val storyEvents = storyMap.events.filter { it.endMs > start && it.startMs < end }
+                    val strongestEvent = storyEvents.maxByOrNull {
+                        it.conflictScore + it.intrigueScore + it.relationshipScore - it.spoilerRisk * 2.0
+                    }
+                    val storyBonus = NarrativeAnalysisEngine.scoreWindow(storyMap, start, end) * 2.4
+                    val storyRole = strongestEvent?.role?.displayName ?: "Эвристический фрагмент"
+                    val storyReason = NarrativeAnalysisEngine.explanation(storyMap, start, end)
+                    val storyConfidence = strongestEvent?.confidence ?: 0.0
+                    candidates += SceneClip(
+                        start, end, combined + storyBonus, storyRole, storyReason, storyConfidence
+                    )
                 }
                 start += CLIP_STRIDE_MS
             }
