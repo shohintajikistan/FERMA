@@ -170,6 +170,10 @@ class MainActivity : ComponentActivity() {
                         onDownloadMultilingualModel = { LocalRussianAsr.downloadMultilingualModel(this@MainActivity) },
                         onGenerateSubtitles = { uri, language -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri, language) },
                         onAnalyzeScenes = { uri, duration -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration) },
+                        onSearchFilms = { query -> FilmCatalogSearch.search(query) },
+                        onIsFilmUsed = { id -> FilmUsageLedger.isUsed(this@MainActivity, id) },
+                        onMarkFilmUsed = { film -> FilmUsageLedger.markUsed(this@MainActivity, film.id, film.title, film.year) },
+                        onUsedFilmCount = { FilmUsageLedger.usedCount(this@MainActivity) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
                 }
@@ -337,6 +341,10 @@ private fun ContentFarmScreen(
     onDownloadMultilingualModel: suspend () -> Unit,
     onGenerateSubtitles: suspend (Uri, String) -> List<SubtitleCue>,
     onAnalyzeScenes: suspend (Uri, Long) -> List<SceneClip>,
+    onSearchFilms: suspend (String) -> List<FilmCandidate>,
+    onIsFilmUsed: (String) -> Boolean,
+    onMarkFilmUsed: (FilmCandidate) -> Unit,
+    onUsedFilmCount: () -> Int,
     onKeepPermission: (Uri) -> Unit
 ) {
     var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
@@ -344,6 +352,10 @@ private fun ContentFarmScreen(
     var subtitleUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var adDescription by rememberSaveable { mutableStateOf("") }
+    var filmQuery by rememberSaveable { mutableStateOf("") }
+    var filmResults by remember { mutableStateOf<List<FilmCandidate>>(emptyList()) }
+    var selectedFilm by remember { mutableStateOf<FilmCandidate?>(null) }
+    var usedFilmCount by remember { mutableIntStateOf(onUsedFilmCount()) }
     var russianModelReady by remember { mutableStateOf(onIsRussianModelReady()) }
     var multilingualModelReady by remember { mutableStateOf(onIsMultilingualModelReady()) }
     var selectedLanguage by rememberSaveable { mutableStateOf("ru") }
@@ -427,6 +439,45 @@ private fun ContentFarmScreen(
                     Icon(Icons.Default.VideoLibrary, null, tint = Color(0xFF70C6FF))
                     Text("  0 / 10 готовых сегодня", color = Color.White, fontWeight = FontWeight.SemiBold)
                 }
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14243B)), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
+                Text("КИНОПОИСК 1980–2026", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                Text("Найди фильм в каталоге и добавь его в историю производства. Уже использованные фильмы JARVIS будет помечать и пропускать.", color = Color(0xFFA9BCD4), fontSize = 11.sp)
+                OutlinedTextField(value = filmQuery, onValueChange = { filmQuery = it }, label = { Text("Название фильма") }, placeholder = { Text("Например, Terminator") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                Button(onClick = {
+                    if (filmQuery.trim().length < 2) status = "Введи название фильма для поиска"
+                    else if (!busy) {
+                        busy = true
+                        status = "Ищу фильмы в открытом каталоге 1980–2026…"
+                        scope.launch {
+                            try {
+                                filmResults = onSearchFilms(filmQuery)
+                                status = "Найдено фильмов: ${filmResults.size}. Выбери нужный фильм."
+                            } catch (error: Exception) {
+                                status = "Поиск фильмов не удался: ${error.message ?: "ошибка сети"}"
+                            }
+                            busy = false
+                        }
+                    }
+                }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("ИСКАТЬ ФИЛЬМЫ") }
+                Text("Уже использовано фильмов: $usedFilmCount", color = Color(0xFF9DB8D4), fontSize = 11.sp)
+                selectedFilm?.let { film ->
+                    Text("Выбран: ${film.title} (${film.year})", color = Color(0xFF72D6A0), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
+                filmResults.forEach { film ->
+                    val used = onIsFilmUsed(film.id)
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(film.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text("${film.year} • ${if (used) "УЖЕ ИСПОЛЬЗОВАН" else "ЕЩЁ НЕ ИСПОЛЬЗОВАН"}", color = if (used) Color(0xFFE6A06D) else Color(0xFF8EB5D9), fontSize = 10.sp)
+                        }
+                        TextButton(onClick = { if (!used) selectedFilm = film }, enabled = !used) { Text(if (used) "ПРОПУСК" else "ВЫБРАТЬ") }
+                    }
+                    HorizontalDivider(color = Color(0xFF263A55))
+                }
+                Text("Каталог содержит сведения о фильмах, а не сами фильмы. Для монтажа выбирай собственное или лицензированное видео.", color = Color(0xFF7F94AE), fontSize = 10.sp)
             }
         }
         Text("МАТЕРИАЛЫ", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -555,7 +606,7 @@ private fun ContentFarmScreen(
                     scope.launch {
                         status = try {
                             val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
-                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}."
+                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}.".also { if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount() } }
                         } catch (error: Exception) {
                             "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
                         }
@@ -591,6 +642,7 @@ private fun ContentFarmScreen(
                                 results += onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
                             }
                             val adCount = highlights.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
+                            if (results.isNotEmpty() && selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
                             status = "Готово! Создано ${results.size} автоматически отобранных роликов. Реклама совпала с ${adCount} сценами из ${highlights.size}. Сохранено в Movies/JARVIS Content Farm."
                         } catch (error: Exception) {
                             status = "Пакетная нарезка остановлена после ${results.size} роликов: ${error.message ?: "ошибка"}"
