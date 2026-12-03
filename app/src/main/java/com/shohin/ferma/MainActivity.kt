@@ -363,6 +363,7 @@ private fun ContentFarmScreen(
     var filmResults by remember { mutableStateOf<List<FilmCandidate>>(emptyList()) }
     var selectedFilm by remember { mutableStateOf<FilmCandidate?>(null) }
     var filmCopies by remember { mutableStateOf<List<LicensedFilmCopy>>(emptyList()) }
+    var rightsConfirmed by rememberSaveable { mutableStateOf(false) }
     var usedFilmCount by remember { mutableIntStateOf(onUsedFilmCount()) }
     var russianModelReady by remember { mutableStateOf(onIsRussianModelReady()) }
     var multilingualModelReady by remember { mutableStateOf(onIsMultilingualModelReady()) }
@@ -477,6 +478,7 @@ private fun ContentFarmScreen(
                         onClick = {
                             if (!busy) {
                                 busy = true
+                                rightsConfirmed = false
                                 filmCopies = emptyList()
                                 status = "Ищу видеокопии с подходящими лицензиями в Internet Archive…"
                                 scope.launch {
@@ -497,28 +499,85 @@ private fun ContentFarmScreen(
                         Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(copy.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                             Text("Год: ${copy.year ?: "не указан"} • Лицензия: ${copy.licenseUrl.substringAfterLast('/')}", color = Color(0xFF8EB5D9), fontSize = 10.sp)
-                            Text("Источник: Internet Archive. Права указаны загрузившим пользователем — перед использованием проверь страницу фильма.", color = Color(0xFFFFC27A), fontSize = 10.sp)
+                            Text("Источник: Internet Archive. Лицензия заявлена загрузившим пользователем и не является независимой проверкой прав.", color = Color(0xFFFFC27A), fontSize = 10.sp)
                             TextButton(onClick = { onOpenFilmSourcePage(copy.sourcePage) }) {
                                 Text("ПРОВЕРИТЬ СТРАНИЦУ И ЛИЦЕНЗИЮ")
                             }
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Checkbox(
+                                    checked = rightsConfirmed,
+                                    onCheckedChange = { rightsConfirmed = it },
+                                    enabled = !busy
+                                )
+                                Text(
+                                    "Я проверил страницу источника и имею право скачивать, изменять и использовать это видео.",
+                                    color = Color(0xFFA9BCD4),
+                                    fontSize = 10.sp
+                                )
+                            }
                             TextButton(
-                                enabled = !busy,
+                                enabled = !busy && rightsConfirmed,
                                 onClick = {
-                                    busy = true
-                                    status = "Загружаю видеокопию…"
-                                    scope.launch {
-                                        try {
-                                            val downloaded = onDownloadFilmCopy(copy)
-                                            sourceUriText = downloaded.toString()
-                                            sourceInfo = onReadVideoInfo(downloaded)
-                                            status = "Фильм загружен в память JARVIS. Проверь права и выбери сцену."
-                                        } catch (error: Exception) {
-                                            status = "Загрузка не удалась: ${error.message ?: "ошибка"}"
+                                    if (!rightsConfirmed) {
+                                        status = "Сначала подтверди проверку прав на странице источника"
+                                    } else {
+                                        busy = true
+                                        status = "Загружаю видео. Затем JARVIS сам найдёт лучшую сцену и соберёт ролик…"
+                                        scope.launch {
+                                            try {
+                                                val downloaded = onDownloadFilmCopy(copy)
+                                                sourceUriText = downloaded.toString()
+                                                val info = onReadVideoInfo(downloaded)
+                                                sourceInfo = info
+                                                require(info.durationMs >= 5_000L) { "Видео слишком короткое для создания ролика" }
+
+                                                val cues = if (selectedModelReady) {
+                                                    status = "Распознаю речь локально для субтитров…"
+                                                    try {
+                                                        onGenerateSubtitles(downloaded, selectedLanguage).also {
+                                                            subtitleCues = it
+                                                            subtitleUriText = null
+                                                        }
+                                                    } catch (_: Exception) {
+                                                        emptyList()
+                                                    }
+                                                } else {
+                                                    emptyList()
+                                                }
+
+                                                status = "Анализирую видео и выбираю самый выразительный фрагмент…"
+                                                val highlights = onAnalyzeScenes(downloaded, info.durationMs)
+                                                val best = highlights.maxByOrNull { it.score }
+                                                    ?: error("Не удалось определить подходящую сцену")
+                                                require(best.endMs > best.startMs && best.endMs - best.startMs >= 5_000L) {
+                                                    "Алгоритм не нашёл сцену достаточной длины"
+                                                }
+                                                val matchedAd = adAsset?.takeIf {
+                                                    SceneHighlightAnalyzer.isAdRelevant(adDescription, cues, best.startMs, best.endMs)
+                                                }
+                                                status = "Монтирую вертикальный ролик 9:16 и сохраняю в галерею…"
+                                                val saved = onRenderVideo(
+                                                    downloaded,
+                                                    best.startMs,
+                                                    best.endMs,
+                                                    matchedAd,
+                                                    cues.takeIf { it.isNotEmpty() }
+                                                )
+                                                onMarkFilmUsed(film)
+                                                usedFilmCount = onUsedFilmCount()
+                                                selectedFilm = null
+                                                filmCopies = emptyList()
+                                                rightsConfirmed = false
+                                                status = "ГОТОВО! Создан 1 ролик из «${film.title}» и сохранён в Movies/JARVIS Content Farm: $saved"
+                                            } catch (error: Exception) {
+                                                status = "Не удалось создать ролик: ${error.message ?: "ошибка"}. Фильм не отмечен использованным."
+                                            } finally {
+                                                busy = false
+                                            }
                                         }
-                                        busy = false
                                     }
                                 }
-                            ) { Text("СКАЧАТЬ В ПРИЛОЖЕНИЕ") }
+                            ) { Text("СКАЧАТЬ И АВТОМАТИЧЕСКИ СОЗДАТЬ РОЛИК") }
                         }
                         HorizontalDivider(color = Color(0xFF263A55))
                     }
