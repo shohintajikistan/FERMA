@@ -31,6 +31,6 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.media3:media3-effect:1.5.1")
-    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.3")
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:1.13.5")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
