@@ -21,13 +21,14 @@ Personal Android video-production app for the owner's phone.
   - image ad: 5-second still
   - video ad: full selected video, audio removed
 - Batch action creates up to 5 evenly distributed clips, each no longer than 30 seconds
+- SRT subtitle file import and timed subtitle rendering burned into the main video segment
 - Exports saved through Android MediaStore to Movies/JARVIS Content Farm
 - GitHub Actions debug APK build
 
 ## Current limitations
 - Batch clips are evenly sampled by time; this is not AI scene detection or highlight ranking.
 - The ad is appended as an ending segment, not an overlay/watermark on top of the main footage.
-- Speech recognition, subtitle generation, local AI scene analysis, and automatic ad placement are not implemented yet.
+- Automatic speech recognition (ASR), local AI scene analysis, and automatic highlight ranking are not implemented yet; subtitles currently come from a user-provided SRT file.
 - Rendering has not yet been device-tested on the target phone. GitHub Actions verifies compilation, not real-world media compatibility or performance.
 - Use footage and ad assets you own or are authorized to edit and publish.
 
