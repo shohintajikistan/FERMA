@@ -10,6 +10,7 @@ import com.k2fsa.sherpa.onnx.OfflineModelConfig
 import com.k2fsa.sherpa.onnx.OfflineRecognizer
 import com.k2fsa.sherpa.onnx.OfflineRecognizerConfig
 import com.k2fsa.sherpa.onnx.OfflineTransducerModelConfig
+import com.k2fsa.sherpa.onnx.OfflineWhisperModelConfig
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -21,6 +22,8 @@ import kotlin.math.min
 
 object LocalRussianAsr {
     private const val MODEL_DIR = "sherpa-small-ru"
+    private const val WHISPER_MODEL_DIR = "sherpa-whisper-tiny-multilingual"
+    private const val WHISPER_BASE_URL = "https://huggingface.co/csukuangfj/sherpa-onnx-whisper-tiny/resolve/main"
     private const val MODEL_BASE_URL = "https://huggingface.co/alphacep/vosk-model-small-ru/resolve/main"
     private const val TARGET_SAMPLE_RATE = 16_000
     private const val CHUNK_SECONDS = 25
@@ -34,6 +37,12 @@ object LocalRussianAsr {
         ModelFile("tokens.txt", "lang/tokens.txt")
     )
 
+    private val whisperFiles = listOf(
+        ModelFile("tiny-encoder.int8.onnx", "tiny-encoder.int8.onnx"),
+        ModelFile("tiny-decoder.int8.onnx", "tiny-decoder.int8.onnx"),
+        ModelFile("tiny-tokens.txt", "tiny-tokens.txt")
+    )
+
     fun modelDirectory(context: Context): File =
         File(context.filesDir, "models/$MODEL_DIR")
 
@@ -43,59 +52,79 @@ object LocalRussianAsr {
     }
 
     suspend fun downloadModel(context: Context) = withContext(Dispatchers.IO) {
-        val directory = modelDirectory(context)
-        if (!directory.exists() && !directory.mkdirs()) {
-            error("Не удалось создать папку локальной модели")
-        }
-        for (modelFile in modelFiles) {
+        downloadFiles(modelDirectory(context), MODEL_BASE_URL, modelFiles)
+    }
+
+    private fun whisperDirectory(context: Context): File = File(context.filesDir, "models/$WHISPER_MODEL_DIR")
+
+    fun isMultilingualModelReady(context: Context): Boolean {
+        val directory = whisperDirectory(context)
+        return whisperFiles.all { File(directory, it.name).let { file -> file.exists() && file.length() > 0L } }
+    }
+
+    suspend fun downloadMultilingualModel(context: Context) = withContext(Dispatchers.IO) {
+        downloadFiles(whisperDirectory(context), WHISPER_BASE_URL, whisperFiles)
+    }
+
+    private fun downloadFiles(directory: File, baseUrl: String, files: List<ModelFile>) {
+        if (!directory.exists() && !directory.mkdirs()) error("Не удалось создать папку локальной модели")
+        for (modelFile in files) {
             val destination = File(directory, modelFile.name)
             if (destination.exists() && destination.length() > 0L) continue
             val temporary = File(directory, modelFile.name + ".download")
-            val connection = (URL("$MODEL_BASE_URL/${modelFile.remotePath}").openConnection() as HttpURLConnection).apply {
+            val connection = (URL("$baseUrl/${modelFile.remotePath}").openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 20_000
-                readTimeout = 120_000
+                readTimeout = 180_000
                 instanceFollowRedirects = true
             }
             try {
                 connection.connect()
-                if (connection.responseCode !in 200..299) {
-                    error("Загрузка ${modelFile.name}: HTTP ${connection.responseCode}")
-                }
-                connection.inputStream.use { input ->
-                    temporary.outputStream().buffered().use { output -> input.copyTo(output) }
-                }
-                if (!temporary.exists() || temporary.length() == 0L) {
-                    error("Файл модели ${modelFile.name} пустой")
-                }
+                if (connection.responseCode !in 200..299) error("Загрузка ${modelFile.name}: HTTP ${connection.responseCode}")
+                connection.inputStream.use { input -> temporary.outputStream().buffered().use { output -> input.copyTo(output) } }
+                if (!temporary.exists() || temporary.length() == 0L) error("Файл модели ${modelFile.name} пустой")
                 if (destination.exists()) destination.delete()
-                if (!temporary.renameTo(destination)) {
-                    temporary.copyTo(destination, overwrite = true)
-                    temporary.delete()
-                }
+                if (!temporary.renameTo(destination)) { temporary.copyTo(destination, overwrite = true); temporary.delete() }
             } catch (error: Exception) {
                 temporary.delete()
                 throw error
-            } finally {
-                connection.disconnect()
-            }
+            } finally { connection.disconnect() }
         }
     }
 
-    suspend fun transcribeVideo(context: Context, source: Uri): List<SubtitleCue> = withContext(Dispatchers.IO) {
-        check(isModelReady(context)) { "Сначала скачай локальную русскую AI-модель" }
-        val directory = modelDirectory(context)
-        val modelConfig = OfflineModelConfig(
-            transducer = OfflineTransducerModelConfig(
-                encoder = File(directory, "encoder.int8.onnx").absolutePath,
-                decoder = File(directory, "decoder.onnx").absolutePath,
-                joiner = File(directory, "joiner.int8.onnx").absolutePath
-            ),
-            tokens = File(directory, "tokens.txt").absolutePath,
-            numThreads = 2,
-            debug = false,
-            modelType = "transducer"
-        )
+    suspend fun transcribeVideo(context: Context, source: Uri, language: String = "ru"): List<SubtitleCue> = withContext(Dispatchers.IO) {
+        val useWhisper = language != "ru"
+        val directory = if (useWhisper) whisperDirectory(context) else modelDirectory(context)
+        check(if (useWhisper) isMultilingualModelReady(context) else isModelReady(context)) {
+            if (useWhisper) "Сначала скачай мультиязычную AI-модель" else "Сначала скачай локальную русскую AI-модель"
+        }
+        val modelConfig = if (useWhisper) {
+            OfflineModelConfig(
+                whisper = OfflineWhisperModelConfig(
+                    encoder = File(directory, "tiny-encoder.int8.onnx").absolutePath,
+                    decoder = File(directory, "tiny-decoder.int8.onnx").absolutePath,
+                    language = if (language == "auto") "" else language,
+                    task = "transcribe",
+                    enableTokenTimestamps = true
+                ),
+                tokens = File(directory, "tiny-tokens.txt").absolutePath,
+                numThreads = 2,
+                debug = false,
+                modelType = "whisper"
+            )
+        } else {
+            OfflineModelConfig(
+                transducer = OfflineTransducerModelConfig(
+                    encoder = File(directory, "encoder.int8.onnx").absolutePath,
+                    decoder = File(directory, "decoder.onnx").absolutePath,
+                    joiner = File(directory, "joiner.int8.onnx").absolutePath
+                ),
+                tokens = File(directory, "tokens.txt").absolutePath,
+                numThreads = 2,
+                debug = false,
+                modelType = "transducer"
+            )
+        }
         val recognizer = OfflineRecognizer(
             config = OfflineRecognizerConfig(modelConfig = modelConfig)
         )
@@ -133,6 +162,7 @@ object LocalRussianAsr {
                 val samples = chunkBuffer.copyOf(chunkSize)
                 val stream = recognizer.createStream()
                 try {
+                    if (useWhisper && language == "auto") stream.setOption("language_candidates", "ru,en,tg,uk")
                     stream.acceptWaveform(samples, TARGET_SAMPLE_RATE)
                     recognizer.decode(stream)
                     val result = recognizer.getResult(stream)
