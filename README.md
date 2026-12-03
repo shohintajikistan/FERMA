@@ -17,20 +17,25 @@ Personal Android video-production app for the owner's phone.
 - Manual trim range in seconds
 - Media3 Transformer MP4 export
 - Portrait 9:16 output with center crop (1080 × 1920)
-- Optional ad appended to the end of each export:
+- Optional ad appended to the end of an export:
   - image ad: 5-second still
   - video ad: full selected video, audio removed
-- Batch action creates up to 5 evenly distributed clips, each no longer than 30 seconds
 - SRT subtitle file import and timed subtitle rendering burned into the main video segment
+- Local speech recognition:
+  - compact Russian Zipformer model (~26 MB download)
+  - multilingual Whisper Tiny model (~100 MB download) for Russian, Tajik, English, Ukrainian and other Whisper languages
+  - first model download requires Internet; recognition itself runs offline afterwards
+- Visual highlight proposal: samples low-resolution frames, scores visual change/detail, and selects up to 5 non-overlapping short clips
+- Ad relevance filter: compares a user-entered ad description with recognized/subtitle text in each proposed clip; weak matches are skipped
 - Exports saved through Android MediaStore to Movies/JARVIS Content Farm
-- GitHub Actions debug APK build
+- GitHub Actions debug APK build, arm64-v8a native libraries
 
 ## Current limitations
-- Batch clips are evenly sampled by time; this is not AI scene detection or highlight ranking.
-- The ad is appended as an ending segment, not an overlay/watermark on top of the main footage.
-- Local ASR currently supports Russian speech using the small Zipformer model; other languages and AI scene/highlight ranking are not implemented yet.
-- The first ASR model download requires Internet access. After the model is stored in app-private files, speech recognition itself runs offline.
-- Rendering has not yet been device-tested on the target phone. GitHub Actions verifies compilation, not real-world media compatibility or performance.
+- Scene ranking is currently a lightweight visual heuristic, not a semantic video-understanding neural network. It can prefer visually active/high-detail moments but cannot reliably understand plot, jokes, faces, or emotional context.
+- Ad matching is text-based: it needs an ad description and transcript/SRT. It does not yet inspect the visual contents of an ad image/video.
+- Whisper Tiny is a multilingual model, but transcription quality varies by language, microphone/audio quality, accents, and noise. Tajik support is provided by Whisper's language code; it still needs testing with real Tajik samples.
+- The multilingual Whisper download is much larger than the Russian-only model and may take time/storage. Models are stored in app-private storage and are not bundled in the APK.
+- Rendering and ASR have not yet been device-tested on the target phone. GitHub Actions verifies compilation, not real-world media compatibility, accuracy, speed, or thermal behavior.
 - Use footage and ad assets you own or are authorized to edit and publish.
 
 ## Build
@@ -43,7 +48,8 @@ gradle assembleDebug
 APK output: `app/build/outputs/apk/debug/app-debug.apk`.
 
 ## Next engineering stages
-1. Test ad composition and batch exports with varied source formats.
-2. Add subtitle transcription and timed text rendering.
-3. Evaluate local AI models for scene selection against phone memory and thermal limits.
-4. Add production queue, retry/resume, and measured throughput controls.
+1. Build and test the new APK.
+2. Test Russian and multilingual transcription on real sample videos, especially Tajik speech.
+3. Measure scene-selection quality and phone temperature/performance.
+4. Upgrade visual heuristics to a compact semantic model if memory and speed permit.
+5. Add ad visual understanding, production queue, retry/resume, and measured throughput controls.
