@@ -29,9 +29,20 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.media3.common.MediaItem
+import androidx.media3.transformer.Composition
+import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.ExportException
+import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Transformer
+import java.io.File
+import java.io.FileInputStream
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
+import kotlin.coroutines.resume
+import kotlin.coroutines.resumeWithException
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -44,13 +55,45 @@ class MainActivity : ComponentActivity() {
                 surface = Color(0xFF111A2B)
             )) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF080D18)) {
-                    ContentFarmScreen { uri -> copyVideoToGallery(uri) }
+                    ContentFarmScreen { uri -> transcodeAndSave(uri) }
                 }
             }
         }
     }
 
-    private suspend fun copyVideoToGallery(source: Uri): String = withContext(Dispatchers.IO) {
+    private suspend fun transcodeAndSave(source: Uri): String {
+        val output = File(cacheDir, "jarvis_export_${System.currentTimeMillis()}.mp4")
+        try {
+            suspendCancellableCoroutine<File> { continuation ->
+                val transformer = Transformer.Builder(this)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (continuation.isActive) continuation.resume(output)
+                        }
+
+                        override fun onError(
+                            composition: Composition,
+                            exportResult: ExportResult,
+                            exportException: ExportException
+                        ) {
+                            if (continuation.isActive) continuation.resumeWithException(exportException)
+                        }
+                    })
+                    .build()
+
+                continuation.invokeOnCancellation { transformer.cancel() }
+                transformer.start(
+                    EditedMediaItem.Builder(MediaItem.fromUri(source)).build(),
+                    output.absolutePath
+                )
+            }
+            return saveRenderedFileToGallery(output)
+        } finally {
+            output.delete()
+        }
+    }
+
+    private suspend fun saveRenderedFileToGallery(file: File): String = withContext(Dispatchers.IO) {
         val resolver = contentResolver
         val name = "JARVIS_${System.currentTimeMillis()}.mp4"
         val values = ContentValues().apply {
@@ -64,10 +107,9 @@ class MainActivity : ComponentActivity() {
         val destination = resolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
             ?: error("Android не смог создать файл в галерее")
         try {
-            resolver.openInputStream(source).use { input ->
-                requireNotNull(input) { "Не удалось открыть исходное видео" }
+            FileInputStream(file).use { input ->
                 resolver.openOutputStream(destination).use { output ->
-                    requireNotNull(output) { "Не удалось записать видео" }
+                    requireNotNull(output) { "Не удалось открыть файл галереи для записи" }
                     input.copyTo(output)
                 }
             }
@@ -84,7 +126,7 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ContentFarmScreen(onSaveToGallery: suspend (Uri) -> String) {
+private fun ContentFarmScreen(onRenderVideo: suspend (Uri) -> String) {
     var sourceVideo by remember { mutableStateOf<Uri?>(null) }
     var adAsset by remember { mutableStateOf<Uri?>(null) }
     var status by remember { mutableStateOf("Добавь исходное видео и рекламный материал") }
@@ -134,22 +176,22 @@ private fun ContentFarmScreen(onSaveToGallery: suspend (Uri) -> String) {
             adPicker.launch(arrayOf("video/*", "image/*"))
         }
         Text("ПРОИЗВОДСТВЕННЫЙ КОНВЕЙЕР", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель")
-        WorkflowRow("2", "Нарезка и субтитры", "Распознавание речи")
-        WorkflowRow("3", "Рекламная вставка и монтаж", "Сборка вертикального MP4")
-        WorkflowRow("4", "Экспорт в галерею", "Movies/JARVIS Content Farm")
+        WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель — следующий модуль")
+        WorkflowRow("2", "Нарезка и субтитры", "Автоматическая обработка — следующий модуль")
+        WorkflowRow("3", "Рекламная вставка и монтаж", "Рекламный композитор — следующий модуль")
+        WorkflowRow("4", "Экспорт в галерею", "Media3: перекодирование видео в MP4")
         Button(
             onClick = {
                 val selected = sourceVideo
                 if (selected == null) status = "Сначала выбери исходное видео"
                 else if (!busy) {
                     busy = true
-                    status = "Проверяю сохранение в галерею…"
+                    status = "Выполняется перекодирование на телефоне… Не закрывай приложение."
                     scope.launch {
                         status = try {
-                            "Проверка пройдена: ${onSaveToGallery(selected)}. Сохранена копия исходника, не смонтированный ролик."
+                            "Готово: ${onRenderVideo(selected)} сохранён в Movies/JARVIS Content Farm. Это базовый MP4-экспорт без AI-нарезки, субтитров и рекламной вставки."
                         } catch (error: Exception) {
-                            "Ошибка: ${error.message ?: "неизвестная ошибка"}"
+                            "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
                         }
                         busy = false
                     }
@@ -159,11 +201,14 @@ private fun ContentFarmScreen(onSaveToGallery: suspend (Uri) -> String) {
             modifier = Modifier.fillMaxWidth()
         ) {
             Icon(Icons.Default.PhotoLibrary, null)
-            Text(if (busy) "СОХРАНЕНИЕ…" else "ПРОВЕРИТЬ СОХРАНЕНИЕ В ГАЛЕРЕЮ", Modifier.padding(start = 8.dp))
+            Text(if (busy) "ОБРАБОТКА ВИДЕО…" else "СОЗДАТЬ ТЕСТОВЫЙ MP4", Modifier.padding(start = 8.dp))
+        }
+        if (busy) {
+            LinearProgressIndicator(Modifier.fillMaxWidth())
         }
         Text(status, color = Color(0xFFB8CBE2), fontSize = 12.sp)
         Text(
-            "Это первый этап: Android-интерфейс, выбор файлов и реальная запись видео в галерею. AI-анализ, нарезка, субтитры и рекламный монтаж ещё предстоит реализовать.",
+            "На этом этапе приложение уже выполняет локальное перекодирование видео и сохраняет результат в галерею. Интеллектуальный отбор сцен, субтитры и рекламное наложение ещё разрабатываются.",
             color = Color(0xFF7F94AE), fontSize = 11.sp
         )
     }
