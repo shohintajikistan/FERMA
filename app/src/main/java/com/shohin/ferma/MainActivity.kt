@@ -2,6 +2,11 @@ package com.shohin.ferma
 
 import android.content.ContentValues
 import android.media.MediaMetadataRetriever
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Paint
+import android.graphics.RectF
+import android.graphics.Typeface
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -34,6 +39,9 @@ import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
+import androidx.media3.effect.BitmapOverlay
+import androidx.media3.effect.OverlayEffect
+import androidx.media3.effect.OverlaySettings
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.EditedMediaItemSequence
@@ -49,6 +57,89 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
+
+private data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
+
+private fun parseSrt(content: String): List<SubtitleCue> {
+    val pattern = Regex("""(?m)(\\d{2}:\\d{2}:\\d{2}[,.]\\d{3})[ \\t]*-->[ \\t]*(\\d{2}:\\d{2}:\\d{2}[,.]\\d{3})[^\\r\\n]*\\r?\\n([\\s\\S]*?)(?=\\r?\\n\\s*\\r?\\n|$)""")
+    fun timestamp(value: String): Long {
+        val parts = value.replace(',', '.').split(':')
+        val seconds = parts[2].toDouble()
+        return parts[0].toLong() * 3_600_000L + parts[1].toLong() * 60_000L + (seconds * 1000).toLong()
+    }
+    return pattern.findAll(content.removePrefix("\\uFEFF")).mapNotNull { match ->
+        val start = timestamp(match.groupValues[1])
+        val end = timestamp(match.groupValues[2])
+        val text = match.groupValues[3].replace(Regex("<[^>]+>"), "").trim()
+        if (end > start && text.isNotEmpty()) SubtitleCue(start, end, text) else null
+    }.sortedBy { it.startMs }.toList()
+}
+
+private class TimedSubtitleOverlay(private val cues: List<SubtitleCue>) : BitmapOverlay() {
+    private val blankBitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+    private var cachedIndex = Int.MIN_VALUE
+    private var cachedBitmap: Bitmap = blankBitmap
+
+    override fun getBitmap(presentationTimeUs: Long): Bitmap {
+        val timeMs = presentationTimeUs / 1000L
+        var low = 0
+        var high = cues.lastIndex
+        var candidate = -1
+        while (low <= high) {
+            val middle = (low + high) ushr 1
+            if (cues[middle].startMs <= timeMs) {
+                candidate = middle
+                low = middle + 1
+            } else high = middle - 1
+        }
+        val activeIndex = if (candidate >= 0 && timeMs < cues[candidate].endMs) candidate else -1
+        if (activeIndex != cachedIndex) {
+            cachedIndex = activeIndex
+            cachedBitmap = if (activeIndex < 0) blankBitmap else renderSubtitle(cues[activeIndex].text)
+        }
+        return cachedBitmap
+    }
+
+    override fun getOverlaySettings(presentationTimeUs: Long): OverlaySettings = OverlaySettings.Builder().build()
+
+    private fun renderSubtitle(value: String): Bitmap {
+        val bitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(bitmap)
+        val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = android.graphics.Color.argb(205, 0, 0, 0) }
+        val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.WHITE
+            textSize = 52f
+            typeface = Typeface.create("sans-serif", Typeface.BOLD)
+            textAlign = Paint.Align.CENTER
+        }
+        val strokePaint = Paint(textPaint).apply {
+            style = Paint.Style.STROKE
+            strokeWidth = 4f
+            color = android.graphics.Color.BLACK
+        }
+        val words = value.replace(Regex("\\s+"), " ").trim().split(' ')
+        val lines = mutableListOf<String>()
+        var line = ""
+        for (word in words) {
+            val candidate = if (line.isEmpty()) word else "$line $word"
+            if (textPaint.measureText(candidate) > 930f && line.isNotEmpty()) {
+                lines += line
+                line = word
+            } else line = candidate
+        }
+        if (line.isNotEmpty()) lines += line
+        val lineHeight = 66f
+        val boxHeight = lines.size * lineHeight + 42f
+        val boxTop = 1600f - boxHeight / 2f
+        canvas.drawRoundRect(RectF(48f, boxTop, 1032f, boxTop + boxHeight), 26f, 26f, fill)
+        lines.forEachIndexed { index, lineText ->
+            val baseline = boxTop + 42f + (index + 1) * lineHeight - 12f
+            canvas.drawText(lineText, 540f, baseline, strokePaint)
+            canvas.drawText(lineText, 540f, baseline, textPaint)
+        }
+        return bitmap
+    }
+}
 
 private data class VideoInfo(
     val duration: String,
@@ -69,8 +160,9 @@ class MainActivity : ComponentActivity() {
             )) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF080D18)) {
                     ContentFarmScreen(
-                        onRenderVideo = { uri, startMs, endMs, adUri -> transcodeAndSave(uri, startMs, endMs, adUri) },
+                        onRenderVideo = { uri, startMs, endMs, adUri, subtitles -> transcodeAndSave(uri, startMs, endMs, adUri, subtitles) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
+                        onReadSubtitleFile = { uri -> readSubtitleFile(uri) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
                 }
@@ -90,6 +182,11 @@ class MainActivity : ComponentActivity() {
         } catch (_: IllegalArgumentException) {
             // The provider did not return a persistable document grant.
         }
+    }
+
+    private suspend fun readSubtitleFile(uri: Uri): String = withContext(Dispatchers.IO) {
+        contentResolver.openInputStream(uri)?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }
+            ?: error("Не удалось открыть файл субтитров")
     }
 
     private suspend fun readVideoInfo(uri: Uri): VideoInfo = withContext(Dispatchers.IO) {
@@ -112,7 +209,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @OptIn(UnstableApi::class)
-    private suspend fun transcodeAndSave(source: Uri, startMs: Long, endMs: Long?, adUri: Uri?): String {
+    private suspend fun transcodeAndSave(source: Uri, startMs: Long, endMs: Long?, adUri: Uri?, subtitles: List<SubtitleCue>?): String {
         val output = File(cacheDir, "jarvis_export_${System.currentTimeMillis()}.mp4")
         try {
             suspendCancellableCoroutine<File> { continuation ->
@@ -147,8 +244,22 @@ class MainActivity : ComponentActivity() {
                 val portraitEffect = Presentation.createForWidthAndHeight(
                     1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
                 )
+                val clippedSubtitles = subtitles.orEmpty().mapNotNull { cue ->
+                    val clipEnd = endMs ?: cue.endMs
+                    val overlapStart = maxOf(cue.startMs, startMs)
+                    val overlapEnd = minOf(cue.endMs, clipEnd)
+                    if (overlapEnd <= overlapStart) null else SubtitleCue(
+                        overlapStart - startMs,
+                        overlapEnd - startMs,
+                        cue.text
+                    )
+                }
+                val mainEffects = mutableListOf<androidx.media3.common.Effect>(portraitEffect)
+                if (clippedSubtitles.isNotEmpty()) {
+                    mainEffects += OverlayEffect(listOf(TimedSubtitleOverlay(clippedSubtitles)))
+                }
                 val editedItem = EditedMediaItem.Builder(inputItem)
-                    .setEffects(Effects(emptyList(), listOf(portraitEffect)))
+                    .setEffects(Effects(emptyList(), mainEffects))
                     .build()
                 if (adUri == null) {
                     transformer.start(editedItem, output.absolutePath)
@@ -210,14 +321,18 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ContentFarmScreen(
-    onRenderVideo: suspend (Uri, Long, Long?, Uri?) -> String,
+    onRenderVideo: suspend (Uri, Long, Long?, Uri?, List<SubtitleCue>?) -> String,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
+    onReadSubtitleFile: suspend (Uri) -> String,
     onKeepPermission: (Uri) -> Unit
 ) {
     var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var adUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    var subtitleUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     val sourceVideo = sourceUriText?.let { Uri.parse(it) }
     val adAsset = adUriText?.let { Uri.parse(it) }
+    val subtitleAsset = subtitleUriText?.let { Uri.parse(it) }
     var sourceInfo by remember { mutableStateOf<VideoInfo?>(null) }
     var trimStartSeconds by rememberSaveable { mutableStateOf("0") }
     var trimEndSeconds by rememberSaveable { mutableStateOf("") }
@@ -239,6 +354,21 @@ private fun ContentFarmScreen(
                 }
             }
             status = "Исходное видео выбрано. Доступ сохранён, если его поддерживает источник."
+        }
+    }
+    val subtitlePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            onKeepPermission(uri)
+            subtitleUriText = uri.toString()
+            scope.launch {
+                try {
+                    subtitleCues = parseSrt(onReadSubtitleFile(uri))
+                    status = if (subtitleCues.isEmpty()) "Файл выбран, но SRT-субтитры не найдены или формат неверный" else "Загружено субтитров: ${subtitleCues.size}"
+                } catch (error: Exception) {
+                    subtitleCues = emptyList()
+                    status = "Не удалось прочитать субтитры: ${error.message ?: "ошибка"}"
+                }
+            }
         }
     }
     val adPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -305,6 +435,9 @@ private fun ContentFarmScreen(
         SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Рекламный материал выбран", adAsset != null) {
             adPicker.launch(arrayOf("video/*", "image/*"))
         }
+        SelectionCard("Субтитры SRT", if (subtitleAsset == null) "Выбрать файл .srt для встраивания" else "Загружено строк: ${subtitleCues.size}", subtitleCues.isNotEmpty()) {
+            subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "application/octet-stream"))
+        }
         Text("ПРОИЗВОДСТВЕННЫЙ КОНВЕЙЕР", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель — следующий модуль")
         WorkflowRow("2", "Нарезка и субтитры", "Автоматическая обработка — следующий модуль")
@@ -327,7 +460,7 @@ private fun ContentFarmScreen(
                     status = "Создаю вертикальный MP4 9:16 на телефоне… Не закрывай приложение."
                     scope.launch {
                         status = try {
-                            val saved = onRenderVideo(selected, startMs, endMs, adAsset)
+                            val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
                             "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}."
                         } catch (error: Exception) {
                             "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
@@ -359,7 +492,7 @@ private fun ContentFarmScreen(
                                 val start = (durationMs * index) / clipCount
                                 val end = minOf(start + clipLengthMs, durationMs)
                                 status = "Создаю ролик ${index + 1}/$clipCount…"
-                                results += onRenderVideo(selected, start, end, adAsset)
+                                results += onRenderVideo(selected, start, end, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
                             }
                             status = "Готово! Создано ${results.size} коротких роликов в Movies/JARVIS Content Farm."
                         } catch (error: Exception) {
@@ -379,7 +512,7 @@ private fun ContentFarmScreen(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status, color = Color(0xFFB8CBE2), fontSize = 12.sp)
         Text(
-            "Реклама добавляется в конец каждого ролика: изображение показывается 5 секунд, видео — целиком. Автонарезка создаёт до 5 равномерно распределённых фрагментов длиной не более 30 секунд каждый. Умный AI-отбор сцен и субтитры пока не подключены.",
+            "SRT-субтитры встраиваются в изображение ролика с таймингами. Реклама добавляется в конец: изображение — 5 секунд, видео — целиком. Автонарезка создаёт до 5 равномерно распределённых фрагментов длиной не более 30 секунд. Автоматическое распознавание речи и AI-отбор сцен пока не подключены.",
             color = Color(0xFF7F94AE), fontSize = 11.sp
         )
     }
