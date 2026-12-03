@@ -606,7 +606,7 @@ private fun ContentFarmScreen(
                     scope.launch {
                         status = try {
                             val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
-                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}.".also { if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount() } }
+                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}.".also { if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null } }
                         } catch (error: Exception) {
                             "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
                         }
