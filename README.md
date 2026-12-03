@@ -28,12 +28,13 @@ Personal Android video-production app for the owner's phone.
 ## Current limitations
 - Batch clips are evenly sampled by time; this is not AI scene detection or highlight ranking.
 - The ad is appended as an ending segment, not an overlay/watermark on top of the main footage.
-- Automatic speech recognition (ASR), local AI scene analysis, and automatic highlight ranking are not implemented yet; subtitles currently come from a user-provided SRT file.
+- Local ASR currently supports Russian speech using the small Zipformer model; other languages and AI scene/highlight ranking are not implemented yet.
+- The first ASR model download requires Internet access. After the model is stored in app-private files, speech recognition itself runs offline.
 - Rendering has not yet been device-tested on the target phone. GitHub Actions verifies compilation, not real-world media compatibility or performance.
 - Use footage and ad assets you own or are authorized to edit and publish.
 
 ## Build
-Open in Android Studio with JDK 17 and Android SDK 35, or run:
+Minimum Android API: 28. Open in Android Studio with JDK 17 and Android SDK 35, or run:
 
 ```bash
 gradle assembleDebug
