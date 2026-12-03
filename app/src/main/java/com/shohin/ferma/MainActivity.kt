@@ -167,6 +167,7 @@ class MainActivity : ComponentActivity() {
                         onIsRussianModelReady = { LocalRussianAsr.isModelReady(this@MainActivity) },
                         onDownloadRussianModel = { LocalRussianAsr.downloadModel(this@MainActivity) },
                         onGenerateSubtitles = { uri -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri) },
+                        onAnalyzeScenes = { uri, duration -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
                 }
@@ -331,12 +332,14 @@ private fun ContentFarmScreen(
     onIsRussianModelReady: () -> Boolean,
     onDownloadRussianModel: suspend () -> Unit,
     onGenerateSubtitles: suspend (Uri) -> List<SubtitleCue>,
+    onAnalyzeScenes: suspend (Uri, Long) -> List<SceneClip>,
     onKeepPermission: (Uri) -> Unit
 ) {
     var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var adUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var adDescription by rememberSaveable { mutableStateOf("") }
     var russianModelReady by remember { mutableStateOf(onIsRussianModelReady()) }
     val sourceVideo = sourceUriText?.let { Uri.parse(it) }
     val adAsset = adUriText?.let { Uri.parse(it) }
@@ -443,6 +446,17 @@ private fun ContentFarmScreen(
         SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Рекламный материал выбран", adAsset != null) {
             adPicker.launch(arrayOf("video/*", "image/*"))
         }
+        if (adAsset != null) {
+            OutlinedTextField(
+                value = adDescription,
+                onValueChange = { adDescription = it },
+                label = { Text("Что рекламирует этот материал?") },
+                placeholder = { Text("Например: кофе, доставка еды, автосервис") },
+                modifier = Modifier.fillMaxWidth(),
+                minLines = 2
+            )
+            Text("JARVIS сравнит описание рекламы с распознанной речью в каждом фрагменте и вставит рекламу только при смысловом совпадении.", color = Color(0xFF849BB7), fontSize = 10.sp)
+        }
         SelectionCard("Субтитры SRT", if (subtitleCues.isEmpty()) "Выбрать файл .srt для встраивания" else "Загружено строк: ${subtitleCues.size}", subtitleCues.isNotEmpty()) {
             subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "application/octet-stream"))
         }
@@ -532,17 +546,20 @@ private fun ContentFarmScreen(
                 else if (!busy) {
                     busy = true
                     scope.launch {
-                        val clipCount = 5
-                        val clipLengthMs = minOf(30_000L, durationMs / clipCount)
                         val results = mutableListOf<String>()
                         try {
-                            for (index in 0 until clipCount) {
-                                val start = (durationMs * index) / clipCount
-                                val end = minOf(start + clipLengthMs, durationMs)
-                                status = "Создаю ролик ${index + 1}/$clipCount…"
-                                results += onRenderVideo(selected, start, end, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
+                            status = "Анализирую кадры и ищу самые выразительные моменты…"
+                            val highlights = onAnalyzeScenes(selected, durationMs)
+                            if (highlights.isEmpty()) error("Не удалось найти подходящие сцены")
+                            for ((index, scene) in highlights.withIndex()) {
+                                val matchedAd = adAsset?.takeIf {
+                                    SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs)
+                                }
+                                status = "Создаю лучший фрагмент ${index + 1}/${highlights.size}…"
+                                results += onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
                             }
-                            status = "Готово! Создано ${results.size} коротких роликов в Movies/JARVIS Content Farm."
+                            val adCount = highlights.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
+                            status = "Готово! Создано ${results.size} AI-отобранных роликов. Реклама совпала с ${adCount} сценами из ${highlights.size}. Сохранено в Movies/JARVIS Content Farm."
                         } catch (error: Exception) {
                             status = "Пакетная нарезка остановлена после ${results.size} роликов: ${error.message ?: "ошибка"}"
                         } finally {
@@ -560,7 +577,7 @@ private fun ContentFarmScreen(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status, color = Color(0xFFB8CBE2), fontSize = 12.sp)
         Text(
-            "SRT-субтитры встраиваются в изображение ролика с таймингами. Реклама добавляется в конец: изображение — 5 секунд, видео — целиком. Автонарезка создаёт до 5 равномерно распределённых фрагментов длиной не более 30 секунд. Автоматическое распознавание речи и AI-отбор сцен пока не подключены.",
+            "Сцены отбираются локальным анализом визуальных изменений и детализации кадров (это эвристический отбор, не полноценная семантическая нейросеть). Реклама добавляется в конец только при совпадении её описания с распознанной речью в сцене. Для смыслового подбора нужны субтитры — SRT или локальное распознавание.",
             color = Color(0xFF7F94AE), fontSize = 11.sp
         )
     }
