@@ -533,9 +533,9 @@ private fun ContentFarmScreen(
             } else "СОЗДАТЬ СУБТИТРЫ ЛОКАЛЬНО")
         }
         Text("ПРОИЗВОДСТВЕННЫЙ КОНВЕЙЕР", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-        WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель — следующий модуль")
-        WorkflowRow("2", "Нарезка и субтитры", "SRT + локальное распознавание русской речи")
-        WorkflowRow("3", "Рекламная вставка и монтаж", "Рекламный композитор — следующий модуль")
+        WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная оценка изменений и детализации кадров")
+        WorkflowRow("2", "Нарезка и субтитры", "SRT + локальное распознавание нескольких языков")
+        WorkflowRow("3", "Рекламная вставка и монтаж", "Подбор по описанию рекламы и тексту сцены")
         WorkflowRow("4", "Экспорт в галерею", "Обрезка по времени + вертикальный формат 9:16")
         Button(
             onClick = {
@@ -591,7 +591,7 @@ private fun ContentFarmScreen(
                                 results += onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
                             }
                             val adCount = highlights.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
-                            status = "Готово! Создано ${results.size} AI-отобранных роликов. Реклама совпала с ${adCount} сценами из ${highlights.size}. Сохранено в Movies/JARVIS Content Farm."
+                            status = "Готово! Создано ${results.size} автоматически отобранных роликов. Реклама совпала с ${adCount} сценами из ${highlights.size}. Сохранено в Movies/JARVIS Content Farm."
                         } catch (error: Exception) {
                             status = "Пакетная нарезка остановлена после ${results.size} роликов: ${error.message ?: "ошибка"}"
                         } finally {
