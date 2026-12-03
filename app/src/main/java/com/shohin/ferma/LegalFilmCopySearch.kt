@@ -94,8 +94,8 @@ object LegalFilmCopySearch {
             }
             val chosen = videoFiles
                 .filter { it.first.optString("name").endsWith(".mp4", true) }
-                .minByOrNull { it.second }
-                ?: videoFiles.minByOrNull { it.second }
+                .maxByOrNull { it.second }
+                ?: videoFiles.maxByOrNull { it.second }
                 ?: error("Не найден подходящий MP4/WebM-файл")
             val fileName = chosen.first.getString("name")
             val server = metadata.optString("d1")
