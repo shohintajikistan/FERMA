@@ -58,7 +58,7 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
-private data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
+data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
 
 private fun parseSrt(content: String): List<SubtitleCue> {
     val pattern = Regex("""(?m)(\d{2}:\d{2}:\d{2}[,.]\d{3})[ \t]*-->[ \t]*(\d{2}:\d{2}:\d{2}[,.]\d{3})[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n\s*\r?\n|$)""")
@@ -164,6 +164,9 @@ class MainActivity : ComponentActivity() {
                         onRenderVideo = { uri, startMs, endMs, adUri, subtitles -> transcodeAndSave(uri, startMs, endMs, adUri, subtitles) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
                         onReadSubtitleFile = { uri -> readSubtitleFile(uri) },
+                        onIsRussianModelReady = { LocalRussianAsr.isModelReady(this@MainActivity) },
+                        onDownloadRussianModel = { LocalRussianAsr.downloadModel(this@MainActivity) },
+                        onGenerateSubtitles = { uri -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
                 }
@@ -325,12 +328,16 @@ private fun ContentFarmScreen(
     onRenderVideo: suspend (Uri, Long, Long?, Uri?, List<SubtitleCue>?) -> String,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onReadSubtitleFile: suspend (Uri) -> String,
+    onIsRussianModelReady: () -> Boolean,
+    onDownloadRussianModel: suspend () -> Unit,
+    onGenerateSubtitles: suspend (Uri) -> List<SubtitleCue>,
     onKeepPermission: (Uri) -> Unit
 ) {
     var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var adUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
+    var russianModelReady by remember { mutableStateOf(onIsRussianModelReady()) }
     val sourceVideo = sourceUriText?.let { Uri.parse(it) }
     val adAsset = adUriText?.let { Uri.parse(it) }
     val subtitleAsset = subtitleUriText?.let { Uri.parse(it) }
@@ -436,12 +443,52 @@ private fun ContentFarmScreen(
         SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Рекламный материал выбран", adAsset != null) {
             adPicker.launch(arrayOf("video/*", "image/*"))
         }
-        SelectionCard("Субтитры SRT", if (subtitleAsset == null) "Выбрать файл .srt для встраивания" else "Загружено строк: ${subtitleCues.size}", subtitleCues.isNotEmpty()) {
+        SelectionCard("Субтитры SRT", if (subtitleCues.isEmpty()) "Выбрать файл .srt для встраивания" else "Загружено строк: ${subtitleCues.size}", subtitleCues.isNotEmpty()) {
             subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "application/octet-stream"))
+        }
+        Button(
+            onClick = {
+                if (!russianModelReady) {
+                    busy = true
+                    status = "Скачиваю русскую AI-модель (~26 МБ). После загрузки распознавание будет работать офлайн…"
+                    scope.launch {
+                        status = try {
+                            onDownloadRussianModel()
+                            russianModelReady = onIsRussianModelReady()
+                            "Русская локальная модель установлена. Теперь можно создавать субтитры без интернета."
+                        } catch (error: Exception) {
+                            "Не удалось загрузить AI-модель: ${error.message ?: "ошибка"}"
+                        }
+                        busy = false
+                    }
+                } else {
+                    val selected = sourceVideo
+                    if (selected == null) status = "Сначала выбери исходное видео"
+                    else if (!busy) {
+                        busy = true
+                        status = "Распознаю речь локально на телефоне… Интернет не используется."
+                        scope.launch {
+                            status = try {
+                                subtitleCues = onGenerateSubtitles(selected)
+                                subtitleUriText = null
+                                "Готово: локальная AI-модель создала ${subtitleCues.size} фрагментов субтитров. Теперь экспортируй ролик."
+                            } catch (error: Exception) {
+                                "Ошибка локального распознавания: ${error.message ?: "ошибка"}"
+                            }
+                            busy = false
+                        }
+                    }
+                }
+            },
+            enabled = !busy,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF245B82))
+        ) {
+            Text(if (!russianModelReady) "СКАЧАТЬ РУССКУЮ AI-МОДЕЛЬ (~26 МБ)" else "СОЗДАТЬ СУБТИТРЫ ЛОКАЛЬНО")
         }
         Text("ПРОИЗВОДСТВЕННЫЙ КОНВЕЙЕР", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель — следующий модуль")
-        WorkflowRow("2", "Нарезка и субтитры", "Автоматическая обработка — следующий модуль")
+        WorkflowRow("2", "Нарезка и субтитры", "SRT + локальное распознавание русской речи")
         WorkflowRow("3", "Рекламная вставка и монтаж", "Рекламный композитор — следующий модуль")
         WorkflowRow("4", "Экспорт в галерею", "Обрезка по времени + вертикальный формат 9:16")
         Button(
