@@ -17,7 +17,7 @@ The first native Android foundation includes:
 - Android MediaStore gallery export path
 - GitHub Actions debug APK build
 
-The current gallery action copies the selected source video as a storage-path test. It does **not** yet produce an edited video. AI scene selection, cutting, subtitles, ad composition, and final rendering remain to be implemented and tested.
+The current gallery action uses Media3 Transformer to transcode the selected source video to MP4 and saves it in the gallery. It still exports the full source video unchanged in content: AI scene selection, clip cutting, subtitles, ad composition, vertical reframing, and batch production remain to be implemented and tested. Persistent URI access depends on the selected document provider.
 
 ## Build
 Open in Android Studio with JDK 17 and Android SDK 35, or run:
