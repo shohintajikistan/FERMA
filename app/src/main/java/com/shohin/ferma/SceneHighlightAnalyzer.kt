@@ -3,7 +3,8 @@ package com.shohin.ferma
 import android.content.Context
 import android.media.MediaMetadataRetriever
 import android.net.Uri
-import android.graphics.Bitmap
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -22,7 +23,7 @@ object SceneHighlightAnalyzer {
     private const val GRID_WIDTH = 32
     private const val GRID_HEIGHT = 18
 
-    suspend fun analyze(context: Context, source: Uri, durationMs: Long, maxClips: Int = 5): List<SceneClip> {
+    suspend fun analyze(context: Context, source: Uri, durationMs: Long, maxClips: Int = 5): List<SceneClip> = withContext(Dispatchers.IO) {
         require(durationMs >= 5_000L) { "Видео должно быть не короче 5 секунд" }
         val retriever = MediaMetadataRetriever()
         try {
@@ -33,7 +34,7 @@ object SceneHighlightAnalyzer {
             while (time < durationMs) {
                 val bitmap = retriever.getScaledFrameAtTime(
                     time * 1_000L,
-                    MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                    MediaMetadataRetriever.OPTION_CLOSEST,
                     GRID_WIDTH,
                     GRID_HEIGHT
                 )
