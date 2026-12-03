@@ -163,6 +163,7 @@ class MainActivity : ComponentActivity() {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF080D18)) {
                     ContentFarmScreen(
                         onRenderVideo = { uri, startMs, endMs, adUri, subtitles -> transcodeAndSave(uri, startMs, endMs, adUri, subtitles) },
+                        onRenderTeaserVideo = { uri, clips, adUri, subtitles, title -> transcodeTeaserAndSave(uri, clips, adUri, subtitles, title) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
                         onReadSubtitleFile = { uri -> readSubtitleFile(uri) },
                         onIsRussianModelReady = { LocalRussianAsr.isModelReady(this@MainActivity) },
@@ -170,7 +171,7 @@ class MainActivity : ComponentActivity() {
                         onIsMultilingualModelReady = { LocalRussianAsr.isMultilingualModelReady(this@MainActivity) },
                         onDownloadMultilingualModel = { LocalRussianAsr.downloadMultilingualModel(this@MainActivity) },
                         onGenerateSubtitles = { uri, language -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri, language) },
-                        onAnalyzeScenes = { uri, duration -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration) },
+                        onAnalyzeScenes = { uri, duration, cues -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration, cues = cues) },
                         onSearchFilms = { query -> FilmCatalogSearch.search(query) },
                         onSearchFilmCopies = { film -> LegalFilmCopySearch.search(film.title) },
                         onDownloadFilmCopy = { copy -> LegalFilmCopySearch.download(this@MainActivity, copy) },
@@ -302,6 +303,57 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    @OptIn(UnstableApi::class)
+    private suspend fun transcodeTeaserAndSave(
+        source: Uri, clips: List<SceneClip>, adUri: Uri?, subtitles: List<SubtitleCue>?, filmTitle: String
+    ): String {
+        require(clips.size >= 2) { "Для трейлера нужно минимум два разных фрагмента" }
+        val output = File(cacheDir, "jarvis_teaser_" + System.currentTimeMillis() + ".mp4")
+        try {
+            suspendCancellableCoroutine<File> { continuation ->
+                val transformer = Transformer.Builder(this)
+                    .addListener(object : Transformer.Listener {
+                        override fun onCompleted(composition: Composition, exportResult: ExportResult) {
+                            if (continuation.isActive) continuation.resume(output)
+                        }
+                        override fun onError(composition: Composition, exportResult: ExportResult, exportException: ExportException) {
+                            if (continuation.isActive) continuation.resumeWithException(exportException)
+                        }
+                    }).build()
+                continuation.invokeOnCancellation { transformer.cancel() }
+                val portrait = Presentation.createForWidthAndHeight(1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP)
+                val items = clips.mapIndexed { index, clip ->
+                    val clipping = MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(clip.startMs).setEndPositionMs(clip.endMs).build()
+                    val media = MediaItem.Builder().setUri(source).setClippingConfiguration(clipping).build()
+                    val local = subtitles.orEmpty().mapNotNull { cue ->
+                        val start = maxOf(cue.startMs, clip.startMs)
+                        val end = minOf(cue.endMs, clip.endMs)
+                        if (end <= start) null else SubtitleCue(start - clip.startMs, end - clip.startMs, cue.text)
+                    }.toMutableList()
+                    if (index == clips.lastIndex) {
+                        val duration = clip.endMs - clip.startMs
+                        local += SubtitleCue((duration - 3_000L).coerceAtLeast(0L), duration, "СМОТРИ ФИЛЬМ «$filmTitle» ПОЛНОСТЬЮ")
+                    }
+                    val effects = mutableListOf<androidx.media3.common.Effect>(portrait)
+                    if (local.isNotEmpty()) effects += OverlayEffect(listOf(TimedSubtitleOverlay(local.sortedBy { it.startMs })))
+                    EditedMediaItem.Builder(media).setEffects(Effects(emptyList(), effects)).build()
+                }.toMutableList()
+                if (adUri != null) {
+                    val image = contentResolver.getType(adUri)?.startsWith("image/") == true
+                    val ad = if (image) MediaItem.Builder().setUri(adUri).setImageDurationMs(5_000).build() else MediaItem.fromUri(adUri)
+                    items += EditedMediaItem.Builder(ad).setRemoveAudio(true)
+                        .setEffects(Effects(emptyList(), listOf(portrait))).build()
+                }
+                val sequence = EditedMediaItemSequence.Builder().addItems(items).build()
+                transformer.start(Composition.Builder(sequence).build(), output.absolutePath)
+            }
+            return saveRenderedFileToGallery(output)
+        } finally {
+            output.delete()
+        }
+    }
+
     private suspend fun saveRenderedFileToGallery(file: File): String = withContext(Dispatchers.IO) {
         val resolver = contentResolver
         val name = "JARVIS_${System.currentTimeMillis()}.mp4"
@@ -337,6 +389,7 @@ class MainActivity : ComponentActivity() {
 @Composable
 private fun ContentFarmScreen(
     onRenderVideo: suspend (Uri, Long, Long?, Uri?, List<SubtitleCue>?) -> String,
+    onRenderTeaserVideo: suspend (Uri, List<SceneClip>, Uri?, List<SubtitleCue>?, String) -> String,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onReadSubtitleFile: suspend (Uri) -> String,
     onIsRussianModelReady: () -> Boolean,
@@ -344,7 +397,7 @@ private fun ContentFarmScreen(
     onIsMultilingualModelReady: () -> Boolean,
     onDownloadMultilingualModel: suspend () -> Unit,
     onGenerateSubtitles: suspend (Uri, String) -> List<SubtitleCue>,
-    onAnalyzeScenes: suspend (Uri, Long) -> List<SceneClip>,
+    onAnalyzeScenes: suspend (Uri, Long, List<SubtitleCue>) -> List<SceneClip>,
     onSearchFilms: suspend (String) -> List<FilmCandidate>,
     onSearchFilmCopies: suspend (FilmCandidate) -> List<LicensedFilmCopy>,
     onDownloadFilmCopy: suspend (LicensedFilmCopy) -> Uri,
@@ -522,7 +575,7 @@ private fun ContentFarmScreen(
                                         status = "Сначала подтверди проверку прав на странице источника"
                                     } else {
                                         busy = true
-                                        status = "Загружаю видео. Затем JARVIS сам найдёт лучшую сцену и соберёт ролик…"
+                                        status = "Загружаю видео. Затем JARVIS выберет моменты из разных частей фильма и соберёт трейлер…"
                                         scope.launch {
                                             try {
                                                 val downloaded = onDownloadFilmCopy(copy)
@@ -546,29 +599,19 @@ private fun ContentFarmScreen(
                                                 }
 
                                                 status = "Анализирую видео и выбираю самый выразительный фрагмент…"
-                                                val highlights = onAnalyzeScenes(downloaded, info.durationMs)
-                                                val best = highlights.maxByOrNull { it.score }
-                                                    ?: error("Не удалось определить подходящую сцену")
-                                                require(best.endMs > best.startMs && best.endMs - best.startMs >= 5_000L) {
-                                                    "Алгоритм не нашёл сцену достаточной длины"
-                                                }
+                                                val teaserScenes = onAnalyzeScenes(downloaded, info.durationMs, cues)
+                                                require(teaserScenes.size >= 2) { "Не удалось найти минимум два разных интересных момента для трейлера" }
                                                 val matchedAd = adAsset?.takeIf {
-                                                    SceneHighlightAnalyzer.isAdRelevant(adDescription, cues, best.startMs, best.endMs)
+                                                    teaserScenes.any { scene -> SceneHighlightAnalyzer.isAdRelevant(adDescription, cues, scene.startMs, scene.endMs) }
                                                 }
-                                                status = "Монтирую вертикальный ролик 9:16 и сохраняю в галерею…"
-                                                val saved = onRenderVideo(
-                                                    downloaded,
-                                                    best.startMs,
-                                                    best.endMs,
-                                                    matchedAd,
-                                                    cues.takeIf { it.isNotEmpty() }
-                                                )
+                                                status = "Собираю трейлер из " + teaserScenes.size + " моментов разных частей фильма…"
+                                                val saved = onRenderTeaserVideo(downloaded, teaserScenes, matchedAd, cues.takeIf { it.isNotEmpty() }, film.title)
                                                 onMarkFilmUsed(film)
                                                 usedFilmCount = onUsedFilmCount()
                                                 selectedFilm = null
                                                 filmCopies = emptyList()
                                                 rightsConfirmed = false
-                                                status = "ГОТОВО! Создан 1 ролик из «${film.title}» и сохранён в Movies/JARVIS Content Farm: $saved"
+                                                status = "ГОТОВО! Трейлер из " + teaserScenes.size + " разных фрагментов фильма «" + film.title + "» сохранён в Movies/JARVIS Content Farm: " + saved
                                             } catch (error: Exception) {
                                                 status = "Не удалось создать ролик: ${error.message ?: "ошибка"}. Фильм не отмечен использованным."
                                             } finally {
@@ -748,15 +791,10 @@ private fun ContentFarmScreen(
                         val results = mutableListOf<String>()
                         try {
                             status = "Анализирую кадры и ищу самые выразительные моменты…"
-                            val highlights = onAnalyzeScenes(selected, durationMs)
+                            val highlights = onAnalyzeScenes(selected, durationMs, subtitleCues)
                             if (highlights.isEmpty()) error("Не удалось найти подходящие сцены")
-                            // When a catalog film is selected, produce exactly one best-scoring short from it.
-                            // This avoids publishing multiple separate shorts from the same film.
-                            val productionScenes = if (selectedFilm != null) {
-                                listOf(highlights.maxBy { it.score })
-                            } else {
-                                highlights
-                            }
+                            // Manual processing exports candidate highlight windows individually.
+                            val productionScenes = highlights
                             for ((index, scene) in productionScenes.withIndex()) {
                                 val matchedAd = adAsset?.takeIf {
                                     SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs)
