@@ -8,7 +8,7 @@ android {
     compileSdk = 35
     defaultConfig {
         applicationId = "com.shohin.ferma"
-        minSdk = 26
+        minSdk = 28
         targetSdk = 35
         versionCode = 1
         versionName = "0.1.0"
@@ -31,5 +31,6 @@ dependencies {
     implementation("androidx.media3:media3-transformer:1.5.1")
     implementation("androidx.media3:media3-common:1.5.1")
     implementation("androidx.media3:media3-effect:1.5.1")
+    implementation("com.github.k2-fsa.sherpa-onnx:sherpa-onnx:v2.0.3")
     debugImplementation("androidx.compose.ui:ui-tooling")
 }
