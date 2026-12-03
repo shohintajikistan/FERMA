@@ -171,6 +171,8 @@ class MainActivity : ComponentActivity() {
                         onGenerateSubtitles = { uri, language -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri, language) },
                         onAnalyzeScenes = { uri, duration -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration) },
                         onSearchFilms = { query -> FilmCatalogSearch.search(query) },
+                        onSearchFilmCopies = { film -> LegalFilmCopySearch.search(film.title) },
+                        onDownloadFilmCopy = { copy -> LegalFilmCopySearch.download(this@MainActivity, copy) },
                         onIsFilmUsed = { id -> FilmUsageLedger.isUsed(this@MainActivity, id) },
                         onMarkFilmUsed = { film -> FilmUsageLedger.markUsed(this@MainActivity, film.id, film.title, film.year) },
                         onUsedFilmCount = { FilmUsageLedger.usedCount(this@MainActivity) },
@@ -342,6 +344,8 @@ private fun ContentFarmScreen(
     onGenerateSubtitles: suspend (Uri, String) -> List<SubtitleCue>,
     onAnalyzeScenes: suspend (Uri, Long) -> List<SceneClip>,
     onSearchFilms: suspend (String) -> List<FilmCandidate>,
+    onSearchFilmCopies: suspend (FilmCandidate) -> List<LicensedFilmCopy>,
+    onDownloadFilmCopy: suspend (LicensedFilmCopy) -> Uri,
     onIsFilmUsed: (String) -> Boolean,
     onMarkFilmUsed: (FilmCandidate) -> Unit,
     onUsedFilmCount: () -> Int,
@@ -355,6 +359,7 @@ private fun ContentFarmScreen(
     var filmQuery by rememberSaveable { mutableStateOf("") }
     var filmResults by remember { mutableStateOf<List<FilmCandidate>>(emptyList()) }
     var selectedFilm by remember { mutableStateOf<FilmCandidate?>(null) }
+    var filmCopies by remember { mutableStateOf<List<LicensedFilmCopy>>(emptyList()) }
     var usedFilmCount by remember { mutableIntStateOf(onUsedFilmCount()) }
     var russianModelReady by remember { mutableStateOf(onIsRussianModelReady()) }
     var multilingualModelReady by remember { mutableStateOf(onIsMultilingualModelReady()) }
@@ -465,6 +470,52 @@ private fun ContentFarmScreen(
                 Text("Уже использовано фильмов: $usedFilmCount", color = Color(0xFF9DB8D4), fontSize = 11.sp)
                 selectedFilm?.let { film ->
                     Text("Выбран: ${film.title} (${film.year})", color = Color(0xFF72D6A0), fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = {
+                            if (!busy) {
+                                busy = true
+                                filmCopies = emptyList()
+                                status = "Ищу видеокопии с подходящими лицензиями в Internet Archive…"
+                                scope.launch {
+                                    try {
+                                        filmCopies = onSearchFilmCopies(film)
+                                        status = "Найдено подходящих по метаданным копий: ${filmCopies.size}"
+                                    } catch (error: Exception) {
+                                        status = "Поиск видеокопий не удался: ${error.message ?: "ошибка сети"}"
+                                    }
+                                    busy = false
+                                }
+                            }
+                        },
+                        enabled = !busy,
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("НАЙТИ РАЗРЕШЁННЫЕ ВИДЕОКОПИИ") }
+                    filmCopies.forEach { copy ->
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(copy.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Год: ${copy.year ?: "не указан"} • Лицензия: ${copy.licenseUrl.substringAfterLast('/')}", color = Color(0xFF8EB5D9), fontSize = 10.sp)
+                            Text("Источник: Internet Archive. Права указаны загрузившим пользователем — перед использованием проверь страницу фильма.", color = Color(0xFFFFC27A), fontSize = 10.sp)
+                            TextButton(
+                                enabled = !busy,
+                                onClick = {
+                                    busy = true
+                                    status = "Загружаю видеокопию…"
+                                    scope.launch {
+                                        try {
+                                            val downloaded = onDownloadFilmCopy(copy)
+                                            sourceUriText = downloaded.toString()
+                                            sourceInfo = onReadVideoInfo(downloaded)
+                                            status = "Фильм загружен в память JARVIS. Проверь права и выбери сцену."
+                                        } catch (error: Exception) {
+                                            status = "Загрузка не удалась: ${error.message ?: "ошибка"}"
+                                        }
+                                        busy = false
+                                    }
+                                }
+                            ) { Text("СКАЧАТЬ В ПРИЛОЖЕНИЕ") }
+                        }
+                        HorizontalDivider(color = Color(0xFF263A55))
+                    }
                 }
                 filmResults.forEach { film ->
                     val used = onIsFilmUsed(film.id)
@@ -477,7 +528,7 @@ private fun ContentFarmScreen(
                     }
                     HorizontalDivider(color = Color(0xFF263A55))
                 }
-                Text("Каталог содержит сведения о фильмах, а не сами фильмы. Для монтажа выбирай собственное или лицензированное видео.", color = Color(0xFF7F94AE), fontSize = 10.sp)
+                Text("Поиск видеокопий пока работает через Internet Archive. Автозагрузка допускается только для CC0, Public Domain Mark, CC BY и CC BY-SA; лицензия в архиве указана загрузившим пользователем и требует проверки на странице источника. NC/ND и неизвестные лицензии не загружаются.", color = Color(0xFF7F94AE), fontSize = 10.sp)
             }
         }
         Text("МАТЕРИАЛЫ", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
