@@ -1,6 +1,7 @@
 package com.shohin.ferma
 
 import android.content.ContentValues
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -22,6 +23,7 @@ import androidx.compose.material.icons.filled.PhotoLibrary
 import androidx.compose.material.icons.filled.VideoLibrary
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Brush
@@ -44,6 +46,12 @@ import kotlinx.coroutines.withContext
 import kotlin.coroutines.resume
 import kotlin.coroutines.resumeWithException
 
+private data class VideoInfo(
+    val duration: String,
+    val resolution: String,
+    val details: String
+)
+
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -55,9 +63,46 @@ class MainActivity : ComponentActivity() {
                 surface = Color(0xFF111A2B)
             )) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF080D18)) {
-                    ContentFarmScreen { uri -> transcodeAndSave(uri) }
+                    ContentFarmScreen(
+                        onRenderVideo = { uri -> transcodeAndSave(uri) },
+                        onReadVideoInfo = { uri -> readVideoInfo(uri) },
+                        onKeepPermission = { uri -> keepReadPermission(uri) }
+                    )
                 }
             }
+        }
+    }
+
+    private fun keepReadPermission(uri: Uri) {
+        try {
+            contentResolver.takePersistableUriPermission(
+                uri,
+                android.content.Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
+        } catch (_: SecurityException) {
+            // Some document providers do not offer persistable grants.
+            // The current selection remains usable for this app session.
+        } catch (_: IllegalArgumentException) {
+            // The provider did not return a persistable document grant.
+        }
+    }
+
+    private suspend fun readVideoInfo(uri: Uri): VideoInfo = withContext(Dispatchers.IO) {
+        val retriever = MediaMetadataRetriever()
+        try {
+            retriever.setDataSource(this@MainActivity, uri)
+            val durationMs = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)
+                ?.toLongOrNull() ?: 0L
+            val width = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)
+                ?.toIntOrNull() ?: 0
+            val height = retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)
+                ?.toIntOrNull() ?: 0
+            val durationSeconds = durationMs / 1000
+            val durationText = "%d:%02d".format(durationSeconds / 60, durationSeconds % 60)
+            val resolutionText = if (width > 0 && height > 0) "${width}×${height}" else "не определено"
+            VideoInfo(durationText, resolutionText, "Длительность: $durationText  •  Размер: $resolutionText")
+        } finally {
+            retriever.release()
         }
     }
 
@@ -126,17 +171,42 @@ class MainActivity : ComponentActivity() {
 }
 
 @Composable
-private fun ContentFarmScreen(onRenderVideo: suspend (Uri) -> String) {
-    var sourceVideo by remember { mutableStateOf<Uri?>(null) }
-    var adAsset by remember { mutableStateOf<Uri?>(null) }
-    var status by remember { mutableStateOf("Добавь исходное видео и рекламный материал") }
+private fun ContentFarmScreen(
+    onRenderVideo: suspend (Uri) -> String,
+    onReadVideoInfo: suspend (Uri) -> VideoInfo,
+    onKeepPermission: (Uri) -> Unit
+) {
+    var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    var adUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    val sourceVideo = sourceUriText?.let(Uri::parse)
+    val adAsset = adUriText?.let(Uri::parse)
+    var sourceInfo by remember { mutableStateOf<VideoInfo?>(null) }
+    var status by rememberSaveable { mutableStateOf("Добавь исходное видео и рекламный материал") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
-    val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it != null) sourceVideo = it
+
+    val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            onKeepPermission(uri)
+            sourceUriText = uri.toString()
+            sourceInfo = null
+            scope.launch {
+                sourceInfo = try {
+                    onReadVideoInfo(uri)
+                } catch (error: Exception) {
+                    status = "Видео выбрано, но метаданные прочитать не удалось: ${error.message ?: "ошибка"}"
+                    null
+                }
+            }
+            status = "Исходное видео выбрано. Доступ сохранён, если его поддерживает источник."
+        }
     }
-    val adPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) {
-        if (it != null) adAsset = it
+    val adPicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) {
+            onKeepPermission(uri)
+            adUriText = uri.toString()
+            status = "Рекламный материал выбран. Доступ сохранён, если его поддерживает источник."
+        }
     }
 
     Column(
@@ -172,7 +242,14 @@ private fun ContentFarmScreen(onRenderVideo: suspend (Uri) -> String) {
         SelectionCard("Исходное видео", if (sourceVideo == null) "Выбрать видео из телефона" else "Видео выбрано", sourceVideo != null) {
             sourcePicker.launch(arrayOf("video/*"))
         }
-        SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Реклама выбрана", adAsset != null) {
+        if (sourceVideo != null) {
+            Text(
+                sourceInfo?.details ?: "Читаю характеристики видео…",
+                color = Color(0xFF9DB8D4),
+                fontSize = 11.sp
+            )
+        }
+        SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Рекламный материал выбран", adAsset != null) {
             adPicker.launch(arrayOf("video/*", "image/*"))
         }
         Text("ПРОИЗВОДСТВЕННЫЙ КОНВЕЙЕР", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -203,12 +280,10 @@ private fun ContentFarmScreen(onRenderVideo: suspend (Uri) -> String) {
             Icon(Icons.Default.PhotoLibrary, null)
             Text(if (busy) "ОБРАБОТКА ВИДЕО…" else "СОЗДАТЬ ТЕСТОВЫЙ MP4", Modifier.padding(start = 8.dp))
         }
-        if (busy) {
-            LinearProgressIndicator(Modifier.fillMaxWidth())
-        }
+        if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status, color = Color(0xFFB8CBE2), fontSize = 12.sp)
         Text(
-            "На этом этапе приложение уже выполняет локальное перекодирование видео и сохраняет результат в галерею. Интеллектуальный отбор сцен, субтитры и рекламное наложение ещё разрабатываются.",
+            "Выбранные файлы сохраняют URI при пересоздании экрана. Постоянный доступ зависит от поддержки документа провайдером. Экспорт пока перекодирует исходное видео целиком: AI-нарезка, субтитры и рекламное наложение ещё разрабатываются.",
             color = Color(0xFF7F94AE), fontSize = 11.sp
         )
     }
