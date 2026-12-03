@@ -91,7 +91,7 @@ object SceneHighlightAnalyzer {
                     if (selected.size == maxClips) break
                 }
             }
-            return selected.sortedBy { it.startMs }
+            selected.sortedBy { it.startMs }
         } finally {
             retriever.release()
         }
