@@ -75,6 +75,7 @@ private fun parseSrt(content: String): List<SubtitleCue> {
     }.sortedBy { it.startMs }.toList()
 }
 
+@OptIn(UnstableApi::class)
 private class TimedSubtitleOverlay(private val cues: List<SubtitleCue>) : BitmapOverlay() {
     private val blankBitmap = Bitmap.createBitmap(1080, 1920, Bitmap.Config.ARGB_8888)
     private var cachedIndex = Int.MIN_VALUE
