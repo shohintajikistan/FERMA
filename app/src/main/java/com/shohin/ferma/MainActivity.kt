@@ -1,6 +1,7 @@
 package com.shohin.ferma
 
 import android.content.ContentValues
+import android.content.Intent
 import android.media.MediaMetadataRetriever
 import android.graphics.Bitmap
 import android.graphics.Canvas
@@ -173,6 +174,7 @@ class MainActivity : ComponentActivity() {
                         onSearchFilms = { query -> FilmCatalogSearch.search(query) },
                         onSearchFilmCopies = { film -> LegalFilmCopySearch.search(film.title) },
                         onDownloadFilmCopy = { copy -> LegalFilmCopySearch.download(this@MainActivity, copy) },
+                        onOpenFilmSourcePage = { address -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) },
                         onIsFilmUsed = { id -> FilmUsageLedger.isUsed(this@MainActivity, id) },
                         onMarkFilmUsed = { film -> FilmUsageLedger.markUsed(this@MainActivity, film.id, film.title, film.year) },
                         onUsedFilmCount = { FilmUsageLedger.usedCount(this@MainActivity) },
@@ -346,6 +348,7 @@ private fun ContentFarmScreen(
     onSearchFilms: suspend (String) -> List<FilmCandidate>,
     onSearchFilmCopies: suspend (FilmCandidate) -> List<LicensedFilmCopy>,
     onDownloadFilmCopy: suspend (LicensedFilmCopy) -> Uri,
+    onOpenFilmSourcePage: (String) -> Unit,
     onIsFilmUsed: (String) -> Boolean,
     onMarkFilmUsed: (FilmCandidate) -> Unit,
     onUsedFilmCount: () -> Int,
@@ -495,6 +498,9 @@ private fun ContentFarmScreen(
                             Text(copy.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                             Text("Год: ${copy.year ?: "не указан"} • Лицензия: ${copy.licenseUrl.substringAfterLast('/')}", color = Color(0xFF8EB5D9), fontSize = 10.sp)
                             Text("Источник: Internet Archive. Права указаны загрузившим пользователем — перед использованием проверь страницу фильма.", color = Color(0xFFFFC27A), fontSize = 10.sp)
+                            TextButton(onClick = { onOpenFilmSourcePage(copy.sourcePage) }) {
+                                Text("ПРОВЕРИТЬ СТРАНИЦУ И ЛИЦЕНЗИЮ")
+                            }
                             TextButton(
                                 enabled = !busy,
                                 onClick = {
