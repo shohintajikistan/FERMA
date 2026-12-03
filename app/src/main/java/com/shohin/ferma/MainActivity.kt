@@ -32,10 +32,13 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.media3.common.MediaItem
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
+import androidx.media3.transformer.Effects
 import androidx.media3.transformer.Transformer
 import java.io.File
 import java.io.FileInputStream
@@ -49,7 +52,8 @@ import kotlin.coroutines.resumeWithException
 private data class VideoInfo(
     val duration: String,
     val resolution: String,
-    val details: String
+    val details: String,
+    val durationMs: Long
 )
 
 class MainActivity : ComponentActivity() {
@@ -64,7 +68,7 @@ class MainActivity : ComponentActivity() {
             )) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF080D18)) {
                     ContentFarmScreen(
-                        onRenderVideo = { uri -> transcodeAndSave(uri) },
+                        onRenderVideo = { uri, startMs, endMs -> transcodeAndSave(uri, startMs, endMs) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
@@ -100,13 +104,14 @@ class MainActivity : ComponentActivity() {
             val durationSeconds = durationMs / 1000
             val durationText = "%d:%02d".format(durationSeconds / 60, durationSeconds % 60)
             val resolutionText = if (width > 0 && height > 0) "${width}×${height}" else "не определено"
-            VideoInfo(durationText, resolutionText, "Длительность: $durationText  •  Размер: $resolutionText")
+            VideoInfo(durationText, resolutionText, "Длительность: $durationText  •  Размер: $resolutionText", durationMs)
         } finally {
             retriever.release()
         }
     }
 
-    private suspend fun transcodeAndSave(source: Uri): String {
+    @OptIn(UnstableApi::class)
+    private suspend fun transcodeAndSave(source: Uri, startMs: Long, endMs: Long?): String {
         val output = File(cacheDir, "jarvis_export_${System.currentTimeMillis()}.mp4")
         try {
             suspendCancellableCoroutine<File> { continuation ->
@@ -127,10 +132,30 @@ class MainActivity : ComponentActivity() {
                     .build()
 
                 continuation.invokeOnCancellation { transformer.cancel() }
-                transformer.start(
-                    EditedMediaItem.Builder(MediaItem.fromUri(source)).build(),
-                    output.absolutePath
-                )
+                val inputItem = if (startMs > 0L || endMs != null) {
+                    val clipping = MediaItem.ClippingConfiguration.Builder()
+                        .setStartPositionMs(startMs)
+                    if (endMs != null) clipping.setEndPositionMs(endMs)
+                    MediaItem.Builder()
+                        .setUri(source)
+                        .setClippingConfiguration(clipping.build())
+                        .build()
+                } else {
+                    MediaItem.fromUri(source)
+                }
+                val editedItem = EditedMediaItem.Builder(inputItem)
+                    .setEffects(
+                        Effects(
+                            /* audioProcessors= */ emptyList(),
+                            /* videoEffects= */ listOf(
+                                Presentation.createForWidthAndHeight(
+                                    1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT
+                                )
+                            )
+                        )
+                    )
+                    .build()
+                transformer.start(editedItem, output.absolutePath)
             }
             return saveRenderedFileToGallery(output)
         } finally {
@@ -172,7 +197,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ContentFarmScreen(
-    onRenderVideo: suspend (Uri) -> String,
+    onRenderVideo: suspend (Uri, Long, Long?) -> String,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onKeepPermission: (Uri) -> Unit
 ) {
@@ -181,6 +206,8 @@ private fun ContentFarmScreen(
     val sourceVideo = sourceUriText?.let { Uri.parse(it) }
     val adAsset = adUriText?.let { Uri.parse(it) }
     var sourceInfo by remember { mutableStateOf<VideoInfo?>(null) }
+    var trimStartSeconds by rememberSaveable { mutableStateOf("0") }
+    var trimEndSeconds by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("Добавь исходное видео и рекламный материал") }
     var busy by remember { mutableStateOf(false) }
     val scope = rememberCoroutineScope()
@@ -248,6 +275,19 @@ private fun ContentFarmScreen(
                 color = Color(0xFF9DB8D4),
                 fontSize = 11.sp
             )
+            Text("ОТРЕЗОК ДЛЯ ЭКСПОРТА (СЕКУНДЫ)", color = Color(0xFF83CFFF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                OutlinedTextField(
+                    value = trimStartSeconds,
+                    onValueChange = { value -> if (value.all { it.isDigit() }) trimStartSeconds = value },
+                    label = { Text("Начало") }, modifier = Modifier.weight(1f), singleLine = true
+                )
+                OutlinedTextField(
+                    value = trimEndSeconds,
+                    onValueChange = { value -> if (value.all { it.isDigit() }) trimEndSeconds = value },
+                    label = { Text("Конец (пусто = до конца)") }, modifier = Modifier.weight(1f), singleLine = true
+                )
+            }
         }
         SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Рекламный материал выбран", adAsset != null) {
             adPicker.launch(arrayOf("video/*", "image/*"))
@@ -256,17 +296,25 @@ private fun ContentFarmScreen(
         WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель — следующий модуль")
         WorkflowRow("2", "Нарезка и субтитры", "Автоматическая обработка — следующий модуль")
         WorkflowRow("3", "Рекламная вставка и монтаж", "Рекламный композитор — следующий модуль")
-        WorkflowRow("4", "Экспорт в галерею", "Media3: перекодирование видео в MP4")
+        WorkflowRow("4", "Экспорт в галерею", "Обрезка по времени + вертикальный формат 9:16")
         Button(
             onClick = {
                 val selected = sourceVideo
+                val startSeconds = trimStartSeconds.toLongOrNull()
+                val endSeconds = trimEndSeconds.takeIf { it.isNotBlank() }?.toLongOrNull()
+                val startMs = (startSeconds ?: -1L) * 1000L
+                val endMs = endSeconds?.times(1000L)
+                val knownDuration = sourceInfo?.durationMs ?: 0L
                 if (selected == null) status = "Сначала выбери исходное видео"
+                else if (startSeconds == null || startSeconds < 0L) status = "Укажи корректное время начала"
+                else if (endSeconds != null && endSeconds <= startSeconds) status = "Время конца должно быть больше времени начала"
+                else if (knownDuration > 0L && (startMs >= knownDuration || (endMs != null && endMs > knownDuration))) status = "Отрезок выходит за длительность исходного видео"
                 else if (!busy) {
                     busy = true
-                    status = "Выполняется перекодирование на телефоне… Не закрывай приложение."
+                    status = "Создаю вертикальный MP4 9:16 на телефоне… Не закрывай приложение."
                     scope.launch {
                         status = try {
-                            "Готово: ${onRenderVideo(selected)} сохранён в Movies/JARVIS Content Farm. Это базовый MP4-экспорт без AI-нарезки, субтитров и рекламной вставки."
+                            "Готово: ${onRenderVideo(selected, startMs, endMs)} сохранён в Movies/JARVIS Content Farm. Экспортирует выбранный отрезок в 9:16. AI-нарезка, субтитры и реклама ещё не подключены."
                         } catch (error: Exception) {
                             "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
                         }
