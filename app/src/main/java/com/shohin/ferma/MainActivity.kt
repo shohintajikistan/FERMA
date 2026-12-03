@@ -36,6 +36,7 @@ import androidx.media3.common.util.UnstableApi
 import androidx.media3.effect.Presentation
 import androidx.media3.transformer.Composition
 import androidx.media3.transformer.EditedMediaItem
+import androidx.media3.transformer.EditedMediaItemSequence
 import androidx.media3.transformer.ExportException
 import androidx.media3.transformer.ExportResult
 import androidx.media3.transformer.Effects
@@ -68,7 +69,7 @@ class MainActivity : ComponentActivity() {
             )) {
                 Surface(Modifier.fillMaxSize(), color = Color(0xFF080D18)) {
                     ContentFarmScreen(
-                        onRenderVideo = { uri, startMs, endMs -> transcodeAndSave(uri, startMs, endMs) },
+                        onRenderVideo = { uri, startMs, endMs, adUri -> transcodeAndSave(uri, startMs, endMs, adUri) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
@@ -111,7 +112,7 @@ class MainActivity : ComponentActivity() {
     }
 
     @OptIn(UnstableApi::class)
-    private suspend fun transcodeAndSave(source: Uri, startMs: Long, endMs: Long?): String {
+    private suspend fun transcodeAndSave(source: Uri, startMs: Long, endMs: Long?, adUri: Uri?): String {
         val output = File(cacheDir, "jarvis_export_${System.currentTimeMillis()}.mp4")
         try {
             suspendCancellableCoroutine<File> { continuation ->
@@ -143,19 +144,31 @@ class MainActivity : ComponentActivity() {
                 } else {
                     MediaItem.fromUri(source)
                 }
+                val portraitEffect = Presentation.createForWidthAndHeight(
+                    1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT_WITH_CROP
+                )
                 val editedItem = EditedMediaItem.Builder(inputItem)
-                    .setEffects(
-                        Effects(
-                            /* audioProcessors= */ emptyList(),
-                            /* videoEffects= */ listOf(
-                                Presentation.createForWidthAndHeight(
-                                    1080, 1920, Presentation.LAYOUT_SCALE_TO_FIT
-                                )
-                            )
-                        )
-                    )
+                    .setEffects(Effects(emptyList(), listOf(portraitEffect)))
                     .build()
-                transformer.start(editedItem, output.absolutePath)
+                if (adUri == null) {
+                    transformer.start(editedItem, output.absolutePath)
+                } else {
+                    val isImageAd = contentResolver.getType(adUri)?.startsWith("image/") == true
+                    val adMediaItem = if (isImageAd) {
+                        MediaItem.Builder().setUri(adUri).setImageDurationMs(5_000).build()
+                    } else {
+                        MediaItem.fromUri(adUri)
+                    }
+                    val editedAd = EditedMediaItem.Builder(adMediaItem)
+                        .setRemoveAudio(true)
+                        .setEffects(Effects(emptyList(), listOf(portraitEffect)))
+                        .build()
+                    val sequence = EditedMediaItemSequence.Builder()
+                        .addItems(listOf(editedItem, editedAd))
+                        .build()
+                    val composition = Composition.Builder(sequence).build()
+                    transformer.start(composition, output.absolutePath)
+                }
             }
             return saveRenderedFileToGallery(output)
         } finally {
@@ -197,7 +210,7 @@ class MainActivity : ComponentActivity() {
 
 @Composable
 private fun ContentFarmScreen(
-    onRenderVideo: suspend (Uri, Long, Long?) -> String,
+    onRenderVideo: suspend (Uri, Long, Long?, Uri?) -> String,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onKeepPermission: (Uri) -> Unit
 ) {
@@ -314,7 +327,8 @@ private fun ContentFarmScreen(
                     status = "Создаю вертикальный MP4 9:16 на телефоне… Не закрывай приложение."
                     scope.launch {
                         status = try {
-                            "Готово: ${onRenderVideo(selected, startMs, endMs)} сохранён в Movies/JARVIS Content Farm. Экспортирует выбранный отрезок в 9:16. AI-нарезка, субтитры и реклама ещё не подключены."
+                            val saved = onRenderVideo(selected, startMs, endMs, adAsset)
+                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}."
                         } catch (error: Exception) {
                             "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
                         }
@@ -328,10 +342,44 @@ private fun ContentFarmScreen(
             Icon(Icons.Default.PhotoLibrary, null)
             Text(if (busy) "ОБРАБОТКА ВИДЕО…" else "СОЗДАТЬ ТЕСТОВЫЙ MP4", Modifier.padding(start = 8.dp))
         }
+        Button(
+            onClick = {
+                val selected = sourceVideo
+                val durationMs = sourceInfo?.durationMs ?: 0L
+                if (selected == null) status = "Сначала выбери исходное видео"
+                else if (durationMs < 5_000L) status = "Для автоматической нарезки нужно видео минимум 5 секунд"
+                else if (!busy) {
+                    busy = true
+                    scope.launch {
+                        val clipCount = 5
+                        val clipLengthMs = minOf(30_000L, durationMs / clipCount)
+                        val results = mutableListOf<String>()
+                        try {
+                            for (index in 0 until clipCount) {
+                                val start = (durationMs * index) / clipCount
+                                val end = minOf(start + clipLengthMs, durationMs)
+                                status = "Создаю ролик ${index + 1}/$clipCount…"
+                                results += onRenderVideo(selected, start, end, adAsset)
+                            }
+                            status = "Готово! Создано ${results.size} коротких роликов в Movies/JARVIS Content Farm."
+                        } catch (error: Exception) {
+                            status = "Пакетная нарезка остановлена после ${results.size} роликов: ${error.message ?: "ошибка"}"
+                        } finally {
+                            busy = false
+                        }
+                    }
+                }
+            },
+            enabled = !busy && sourceVideo != null,
+            modifier = Modifier.fillMaxWidth(),
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF246A55))
+        ) {
+            Text(if (busy) "СОЗДАНИЕ ПАКЕТА…" else "АВТОМАТИЧЕСКИ СОЗДАТЬ 5 РОЛИКОВ")
+        }
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status, color = Color(0xFFB8CBE2), fontSize = 12.sp)
         Text(
-            "Выбранные файлы сохраняют URI при пересоздании экрана. Постоянный доступ зависит от поддержки документа провайдером. Экспорт пока перекодирует исходное видео целиком: AI-нарезка, субтитры и рекламное наложение ещё разрабатываются.",
+            "Реклама добавляется в конец каждого ролика: изображение показывается 5 секунд, видео — целиком. Автонарезка создаёт до 5 равномерно распределённых фрагментов длиной не более 30 секунд каждый. Умный AI-отбор сцен и субтитры пока не подключены.",
             color = Color(0xFF7F94AE), fontSize = 11.sp
         )
     }
