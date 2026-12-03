@@ -634,16 +634,24 @@ private fun ContentFarmScreen(
                             status = "Анализирую кадры и ищу самые выразительные моменты…"
                             val highlights = onAnalyzeScenes(selected, durationMs)
                             if (highlights.isEmpty()) error("Не удалось найти подходящие сцены")
-                            for ((index, scene) in highlights.withIndex()) {
+                            // When a catalog film is selected, produce exactly one best-scoring short from it.
+                            // This avoids publishing multiple separate shorts from the same film.
+                            val productionScenes = if (selectedFilm != null) {
+                                listOf(highlights.maxBy { it.score })
+                            } else {
+                                highlights
+                            }
+                            for ((index, scene) in productionScenes.withIndex()) {
                                 val matchedAd = adAsset?.takeIf {
                                     SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs)
                                 }
                                 status = "Создаю лучший фрагмент ${index + 1}/${highlights.size}…"
                                 results += onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
                             }
-                            val adCount = highlights.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
+                            val adCount = productionScenes.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
                             if (results.isNotEmpty() && selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
-                            status = "Готово! Создано ${results.size} автоматически отобранных роликов. Реклама совпала с ${adCount} сценами из ${highlights.size}. Сохранено в Movies/JARVIS Content Farm."
+                            if (results.isNotEmpty() && selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
+                            status = "Готово! Создано ${results.size} автоматически отобранных роликов. Реклама совпала с ${adCount} сценами из ${productionScenes.size}. Сохранено в Movies/JARVIS Content Farm."
                         } catch (error: Exception) {
                             status = "Пакетная нарезка остановлена после ${results.size} роликов: ${error.message ?: "ошибка"}"
                         } finally {
