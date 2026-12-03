@@ -178,8 +178,8 @@ private fun ContentFarmScreen(
 ) {
     var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var adUriText by rememberSaveable { mutableStateOf<String?>(null) }
-    val sourceVideo = sourceUriText?.let(Uri::parse)
-    val adAsset = adUriText?.let(Uri::parse)
+    val sourceVideo = sourceUriText?.let { Uri.parse(it) }
+    val adAsset = adUriText?.let { Uri.parse(it) }
     var sourceInfo by remember { mutableStateOf<VideoInfo?>(null) }
     var status by rememberSaveable { mutableStateOf("Добавь исходное видео и рекламный материал") }
     var busy by remember { mutableStateOf(false) }
