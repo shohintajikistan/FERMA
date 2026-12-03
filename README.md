@@ -26,6 +26,8 @@ Personal Android video-production app for the owner's phone.
   - multilingual Whisper Tiny model (~100 MB download) for Russian, Tajik, English, Ukrainian and other Whisper languages
   - first model download requires Internet; recognition itself runs offline afterwards
 - Visual highlight proposal: samples low-resolution frames, scores visual change/detail, and selects up to 5 non-overlapping short clips
+- Film catalog search for 1980–2026 using public Wikidata metadata (searches film records, not video files)
+- Persistent no-repeat film ledger keyed by Wikidata ID; after a clip is successfully exported for a selected film, that film is marked as used and hidden from future selection
 - Ad relevance filter: compares a user-entered ad description with recognized/subtitle text in each proposed clip; weak matches are skipped
 - Exports saved through Android MediaStore to Movies/JARVIS Content Farm
 - GitHub Actions debug APK build, arm64-v8a native libraries
@@ -33,6 +35,8 @@ Personal Android video-production app for the owner's phone.
 ## Current limitations
 - Scene ranking is currently a lightweight visual heuristic, not a semantic video-understanding neural network. It can prefer visually active/high-detail moments but cannot reliably understand plot, jokes, faces, or emotional context.
 - Ad matching is text-based: it needs an ad description and transcript/SRT. It does not yet inspect the visual contents of an ad image/video.
+- The film catalog search discovers movie metadata only. It does not search for, download, or provide copyrighted feature-film footage. Users must supply footage they own or are licensed to use.
+- The no-repeat ledger marks a film after a successful export when the user selected that film in the catalog. The app cannot automatically identify a movie from an arbitrary video file yet.
 - Whisper Tiny is a multilingual model, but transcription quality varies by language, microphone/audio quality, accents, and noise. Tajik support is provided by Whisper's language code; it still needs testing with real Tajik samples.
 - The multilingual Whisper download is much larger than the Russian-only model and may take time/storage. Models are stored in app-private storage and are not bundled in the APK.
 - Rendering and ASR have not yet been device-tested on the target phone. GitHub Actions verifies compilation, not real-world media compatibility, accuracy, speed, or thermal behavior.
