@@ -166,7 +166,9 @@ class MainActivity : ComponentActivity() {
                         onReadSubtitleFile = { uri -> readSubtitleFile(uri) },
                         onIsRussianModelReady = { LocalRussianAsr.isModelReady(this@MainActivity) },
                         onDownloadRussianModel = { LocalRussianAsr.downloadModel(this@MainActivity) },
-                        onGenerateSubtitles = { uri -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri) },
+                        onIsMultilingualModelReady = { LocalRussianAsr.isMultilingualModelReady(this@MainActivity) },
+                        onDownloadMultilingualModel = { LocalRussianAsr.downloadMultilingualModel(this@MainActivity) },
+                        onGenerateSubtitles = { uri, language -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri, language) },
                         onAnalyzeScenes = { uri, duration -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration) },
                         onKeepPermission = { uri -> keepReadPermission(uri) }
                     )
@@ -331,7 +333,9 @@ private fun ContentFarmScreen(
     onReadSubtitleFile: suspend (Uri) -> String,
     onIsRussianModelReady: () -> Boolean,
     onDownloadRussianModel: suspend () -> Unit,
-    onGenerateSubtitles: suspend (Uri) -> List<SubtitleCue>,
+    onIsMultilingualModelReady: () -> Boolean,
+    onDownloadMultilingualModel: suspend () -> Unit,
+    onGenerateSubtitles: suspend (Uri, String) -> List<SubtitleCue>,
     onAnalyzeScenes: suspend (Uri, Long) -> List<SceneClip>,
     onKeepPermission: (Uri) -> Unit
 ) {
@@ -341,6 +345,12 @@ private fun ContentFarmScreen(
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
     var adDescription by rememberSaveable { mutableStateOf("") }
     var russianModelReady by remember { mutableStateOf(onIsRussianModelReady()) }
+    var multilingualModelReady by remember { mutableStateOf(onIsMultilingualModelReady()) }
+    var selectedLanguage by rememberSaveable { mutableStateOf("ru") }
+    var languageMenuExpanded by remember { mutableStateOf(false) }
+    val selectedModelReady = if (selectedLanguage == "ru") russianModelReady else multilingualModelReady
+    val languageOptions = listOf("Русский" to "ru", "Тоҷикӣ" to "tg", "English" to "en", "Українська" to "uk", "Автоопределение (RU/EN/TG/UK)" to "auto")
+    val selectedLanguageLabel = languageOptions.first { it.second == selectedLanguage }.first
     val sourceVideo = sourceUriText?.let { Uri.parse(it) }
     val adAsset = adUriText?.let { Uri.parse(it) }
     val subtitleAsset = subtitleUriText?.let { Uri.parse(it) }
@@ -460,16 +470,36 @@ private fun ContentFarmScreen(
         SelectionCard("Субтитры SRT", if (subtitleCues.isEmpty()) "Выбрать файл .srt для встраивания" else "Загружено строк: ${subtitleCues.size}", subtitleCues.isNotEmpty()) {
             subtitlePicker.launch(arrayOf("text/*", "application/x-subrip", "application/octet-stream"))
         }
+        Text("ЯЗЫК РАСПОЗНАВАНИЯ", color = Color(0xFF83CFFF), fontSize = 10.sp, fontWeight = FontWeight.Bold)
+        Box {
+            OutlinedButton(onClick = { languageMenuExpanded = true }, modifier = Modifier.fillMaxWidth()) {
+                Text(selectedLanguageLabel, modifier = Modifier.weight(1f))
+                Text("⌄")
+            }
+            DropdownMenu(expanded = languageMenuExpanded, onDismissRequest = { languageMenuExpanded = false }) {
+                languageOptions.forEach { option ->
+                    DropdownMenuItem(text = { Text(option.first) }, onClick = {
+                        selectedLanguage = option.second
+                        languageMenuExpanded = false
+                    })
+                }
+            }
+        }
         Button(
             onClick = {
-                if (!russianModelReady) {
+                if (!selectedModelReady) {
                     busy = true
-                    status = "Скачиваю русскую AI-модель (~26 МБ). После загрузки распознавание будет работать офлайн…"
+                    status = if (selectedLanguage == "ru") "Скачиваю русскую модель (~26 МБ)…" else "Скачиваю мультиязычную Whisper Tiny (~100 МБ)…"
                     scope.launch {
                         status = try {
-                            onDownloadRussianModel()
-                            russianModelReady = onIsRussianModelReady()
-                            "Русская локальная модель установлена. Теперь можно создавать субтитры без интернета."
+                            if (selectedLanguage == "ru") {
+                                onDownloadRussianModel()
+                                russianModelReady = onIsRussianModelReady()
+                            } else {
+                                onDownloadMultilingualModel()
+                                multilingualModelReady = onIsMultilingualModelReady()
+                            }
+                            "AI-модель установлена. Распознавание выбранного языка теперь работает офлайн."
                         } catch (error: Exception) {
                             "Не удалось загрузить AI-модель: ${error.message ?: "ошибка"}"
                         }
@@ -480,12 +510,12 @@ private fun ContentFarmScreen(
                     if (selected == null) status = "Сначала выбери исходное видео"
                     else if (!busy) {
                         busy = true
-                        status = "Распознаю речь локально на телефоне… Интернет не используется."
+                        status = "Распознаю речь (${selectedLanguageLabel}) локально на телефоне…"
                         scope.launch {
                             status = try {
-                                subtitleCues = onGenerateSubtitles(selected)
+                                subtitleCues = onGenerateSubtitles(selected, selectedLanguage)
                                 subtitleUriText = null
-                                "Готово: локальная AI-модель создала ${subtitleCues.size} фрагментов субтитров. Теперь экспортируй ролик."
+                                "Готово: создано ${subtitleCues.size} фрагментов субтитров (${selectedLanguageLabel})."
                             } catch (error: Exception) {
                                 "Ошибка локального распознавания: ${error.message ?: "ошибка"}"
                             }
@@ -498,7 +528,9 @@ private fun ContentFarmScreen(
             modifier = Modifier.fillMaxWidth(),
             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF245B82))
         ) {
-            Text(if (!russianModelReady) "СКАЧАТЬ РУССКУЮ AI-МОДЕЛЬ (~26 МБ)" else "СОЗДАТЬ СУБТИТРЫ ЛОКАЛЬНО")
+            Text(if (!selectedModelReady) {
+                if (selectedLanguage == "ru") "СКАЧАТЬ РУССКУЮ AI-МОДЕЛЬ (~26 МБ)" else "СКАЧАТЬ WHISPER MULTI (~100 МБ)"
+            } else "СОЗДАТЬ СУБТИТРЫ ЛОКАЛЬНО")
         }
         Text("ПРОИЗВОДСТВЕННЫЙ КОНВЕЙЕР", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
         WorkflowRow("1", "Анализ и поиск интересных сцен", "Локальная AI-модель — следующий модуль")
@@ -577,7 +609,7 @@ private fun ContentFarmScreen(
         if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         Text(status, color = Color(0xFFB8CBE2), fontSize = 12.sp)
         Text(
-            "Сцены отбираются локальным анализом визуальных изменений и детализации кадров (это эвристический отбор, не полноценная семантическая нейросеть). Реклама добавляется в конец только при совпадении её описания с распознанной речью в сцене. Для смыслового подбора нужны субтитры — SRT или локальное распознавание.",
+            "Сцены отбираются локальным анализом изменений и детализации кадров; это первый визуальный алгоритм, не полноценная нейросеть понимания сюжета. Реклама добавляется в конец только при совпадении описания с текстом субтитров. Русская модель ~26 МБ; мультиязычная Whisper Tiny ~100 МБ поддерживает русский, таджикский, английский, украинский и многие другие языки. После загрузки модели распознавание работает офлайн.",
             color = Color(0xFF7F94AE), fontSize = 11.sp
         )
     }
