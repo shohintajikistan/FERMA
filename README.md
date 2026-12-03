@@ -26,7 +26,11 @@ Personal Android video-production app for the owner's phone.
   - multilingual Whisper Tiny model (~100 MB download) for Russian, Tajik, English, Ukrainian and other Whisper languages
   - first model download requires Internet; recognition itself runs offline afterwards
 - Visual highlight proposal: samples low-resolution frames, scores visual change/detail, and selects up to 5 non-overlapping short clips
-- Film catalog search for 1980–2026 using public Wikidata metadata (searches film records, not video files)
+- Film catalog search for 1980–2026 using public Wikidata metadata
+- Internet Archive video-copy discovery for records whose uploader metadata declares Public Domain Mark, CC0, CC BY or CC BY-SA; uploader claims are not independent proof of rights
+- Rights-review gate: user must open/review the source and confirm they have permission to download, edit and use the footage before download starts
+- Automatic film-to-short pipeline: after a confirmed download, JARVIS reads duration, optionally generates local subtitles if the chosen ASR model is already installed, analyzes scenes, chooses the highest-scoring valid scene, renders one vertical 9:16 clip, and saves it to Gallery
+- A film is marked as used only after its clip successfully exports; failed production does not consume the no-repeat entry
 - Persistent no-repeat film ledger keyed by Wikidata ID; after a clip is successfully exported for a selected film, that film is marked as used and hidden from future selection
 - Ad relevance filter: compares a user-entered ad description with recognized/subtitle text in each proposed clip; weak matches are skipped
 - Exports saved through Android MediaStore to Movies/JARVIS Content Farm
@@ -35,7 +39,7 @@ Personal Android video-production app for the owner's phone.
 ## Current limitations
 - Scene ranking is currently a lightweight visual heuristic, not a semantic video-understanding neural network. It can prefer visually active/high-detail moments but cannot reliably understand plot, jokes, faces, or emotional context.
 - Ad matching is text-based: it needs an ad description and transcript/SRT. It does not yet inspect the visual contents of an ad image/video.
-- The film catalog search discovers movie metadata only. It does not search for, download, or provide copyrighted feature-film footage. Users must supply footage they own or are licensed to use.
+- Internet Archive search is limited to uploader-declared reusable licenses. This is not independent rights verification; the user must inspect the source and confirm their permission before download and processing. A matching metadata license alone is not enough.
 - The no-repeat ledger marks a film after a successful export when the user selected that film in the catalog. The app cannot automatically identify a movie from an arbitrary video file yet.
 - Whisper Tiny is a multilingual model, but transcription quality varies by language, microphone/audio quality, accents, and noise. Tajik support is provided by Whisper's language code; it still needs testing with real Tajik samples.
 - The multilingual Whisper download is much larger than the Russian-only model and may take time/storage. Models are stored in app-private storage and are not bundled in the APK.
@@ -65,4 +69,4 @@ JARVIS может искать видеоматериалы в Internet Archive 
 
 Перед загрузкой приложение показывает страницу источника и лицензию. Поля прав и лицензии в Internet Archive заполняются загрузившим материал пользователем и сами по себе не доказывают правообладание. Пользователь обязан проверить первоисточник и условия лицензии. Поиск/загрузка не обходят DRM и не получают копии из платных стриминговых сервисов.
 
-Найденная копия скачивается в приватную папку приложения `files/licensed_films`, затем становится исходным видео для анализа сцен и монтажа. Это первый этап интеграции одного источника; отсутствие подходящей записи означает, что JARVIS не должен подменять её нелицензированным фильмом.
+После ручного подтверждения проверки прав копия скачивается в приватную папку приложения `files/licensed_films`. Затем JARVIS автоматически анализирует кадры, выбирает один лучший фрагмент, при наличии уже установленной ASR-модели создаёт субтитры, монтирует вертикальный MP4 и сохраняет его в галерею. Фильм отмечается использованным только после успешного экспорта. Если модель распознавания ещё не установлена, ролик создаётся без автоматически распознанных субтитров. Отсутствие подходящей записи означает, что JARVIS не должен подменять её нелицензированным фильмом.
