@@ -116,7 +116,7 @@ object NarrativeAnalysisEngine {
             val previousConflict = raw.getOrNull(index - 1)?.conflict ?: 0.0
             val rising = item.conflict > previousConflict + 0.12
             val role = when {
-                item.spoilerRisk >= 0.48 -> NarrativeRole.TRANSITION
+                item.spoiler >= 0.48 -> NarrativeRole.TRANSITION
                 progress < 0.18 && (item.intrigue > 0.15 || item.conflict > 0.2) -> NarrativeRole.HOOK
                 progress < 0.38 -> NarrativeRole.SETUP
                 item.conflict > 0.28 && rising -> NarrativeRole.ESCALATION
@@ -130,7 +130,7 @@ object NarrativeAnalysisEngine {
                 if (item.entityCandidates.isNotEmpty()) 0.08 else 0.0).coerceIn(0.18, 0.58)
             NarrativeEvent(
                 item.startMs, item.endMs, item.summary, item.entityCandidates,
-                item.conflict, item.relationship, item.intrigue, item.spoilerRisk,
+                item.conflict, item.relationship, item.intrigue, item.spoiler,
                 confidence, role, item.evidence
             )
         }
