@@ -234,6 +234,14 @@ object MovieCoverGenerator {
     }
 }
 
+data class MovieJobSummary(
+    val title: String,
+    val videoUri: String,
+    val coverUri: String,
+    val durationMs: Long,
+    val createdAt: Long
+)
+
 /** Bounded local history with output/source metadata. */
 object MovieFactoryJobHistory {
     private const val PREFS = "movie_factory_job_history_v1"
@@ -247,6 +255,20 @@ object MovieFactoryJobHistory {
         p.edit().putString("jobs", all.toString()).apply()
     }
     fun list(context: Context) = JSONArray(context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("jobs", "[]"))
+
+    fun recent(context: Context, limit: Int = 10): List<MovieJobSummary> {
+        val all = list(context)
+        return (all.length() - 1 downTo 0).mapNotNull { index ->
+            val item = all.optJSONObject(index) ?: return@mapNotNull null
+            MovieJobSummary(
+                title = item.optString("title", "Без названия"),
+                videoUri = item.optString("videoUri"),
+                coverUri = item.optString("coverUri"),
+                durationMs = item.optLong("durationMs"),
+                createdAt = item.optLong("createdAt")
+            )
+        }.take(limit.coerceIn(1, 50))
+    }
 }
 
 /** Content hash catches identical downloads renamed to different filenames. */
