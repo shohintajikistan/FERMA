@@ -43,6 +43,7 @@ class ReusableLicensePolicyTest {
         assertEquals(false, LegalFilmCopySearch.isReusableLicense("https://creativecommons.org/licenses/by-nd/4.0/"))
         assertEquals(false, LegalFilmCopySearch.isReusableLicense(""))
         assertEquals(false, LegalFilmCopySearch.isReusableLicense("All rights reserved"))
+        assertEquals(false, LegalFilmCopySearch.isReusableLicense("https://evil.example/creativecommons.org/publicdomain/zero/1.0/"))
     }
 }
 
