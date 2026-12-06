@@ -62,7 +62,7 @@ import kotlin.coroutines.resumeWithException
 
 data class SubtitleCue(val startMs: Long, val endMs: Long, val text: String)
 
-private fun parseSrt(content: String): List<SubtitleCue> {
+internal fun parseSrt(content: String): List<SubtitleCue> {
     val pattern = Regex("""(?m)(\d{2}:\d{2}:\d{2}[,.]\d{3})[ \t]*-->[ \t]*(\d{2}:\d{2}:\d{2}[,.]\d{3})[^\r\n]*\r?\n([\s\S]*?)(?=\r?\n\s*\r?\n|$)""")
     fun timestamp(value: String): Long {
         val parts = value.replace(',', '.').split(':')
