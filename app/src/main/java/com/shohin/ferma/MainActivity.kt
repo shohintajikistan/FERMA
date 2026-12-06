@@ -168,6 +168,7 @@ class MainActivity : ComponentActivity() {
                         onFinalizeExport = { source, title, videoName, frameMs ->
                             finalizeMovieExport(source, title, videoName, frameMs)
                         },
+                        onRecentJobs = { MovieFactoryJobHistory.recent(this@MainActivity) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
                         onReadSubtitleFile = { uri -> readSubtitleFile(uri) },
                         onIsRussianModelReady = { LocalRussianAsr.isModelReady(this@MainActivity) },
@@ -422,6 +423,7 @@ private fun ContentFarmScreen(
     onRenderVideo: suspend (Uri, Long, Long?, Uri?, List<SubtitleCue>?) -> String,
     onRenderTeaserVideo: suspend (Uri, List<SceneClip>, Uri?, List<SubtitleCue>?, String) -> String,
     onFinalizeExport: suspend (Uri, String, String, Long) -> String,
+    onRecentJobs: () -> List<MovieJobSummary>,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onReadSubtitleFile: suspend (Uri) -> String,
     onIsRussianModelReady: () -> Boolean,
@@ -475,6 +477,7 @@ private fun ContentFarmScreen(
     var trimEndSeconds by rememberSaveable { mutableStateOf("") }
     var status by rememberSaveable { mutableStateOf("Добавь исходное видео и рекламный материал") }
     var busy by remember { mutableStateOf(false) }
+    var recentJobs by remember { mutableStateOf(onRecentJobs()) }
     val scope = rememberCoroutineScope()
 
     val sourcePicker = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
@@ -659,6 +662,7 @@ private fun ContentFarmScreen(
                                                 status = "Собираю трейлер из " + teaserScenes.size + " моментов разных частей фильма…"
                                                 val saved = onRenderTeaserVideo(downloaded, teaserScenes, matchedAd, cues.takeIf { it.isNotEmpty() }, film.title)
                                                 val qc = onFinalizeExport(downloaded, film.title, saved, teaserScenes.first().startMs)
+                                                recentJobs = onRecentJobs()
                                                 onMarkFilmUsed(film)
                                                 usedFilmCount = onUsedFilmCount()
                                                 selectedFilm = null
@@ -734,6 +738,26 @@ private fun ContentFarmScreen(
                     Text("Каталог показывает описания эпизодов, но не сами видеофайлы и не разрешение на их использование.", color = Color(0xFFFFC27A), fontSize = 10.sp)
                 }
                 Text("Поиск видеокопий пока работает через Internet Archive. Автозагрузка допускается только для CC0, Public Domain Mark, CC BY и CC BY-SA; лицензия в архиве указана загрузившим пользователем и требует проверки на странице источника. NC/ND и неизвестные лицензии не загружаются.", color = Color(0xFF7F94AE), fontSize = 10.sp)
+            }
+        }
+        Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14243B)), shape = RoundedCornerShape(18.dp)) {
+            Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("ИСТОРИЯ ПРОИЗВОДСТВА", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { recentJobs = onRecentJobs() }) { Text("ОБНОВИТЬ") }
+                }
+                if (recentJobs.isEmpty()) {
+                    Text("Готовые ролики и обложки появятся здесь после успешного экспорта и проверки MP4.", color = Color(0xFF91A7C2), fontSize = 11.sp)
+                } else {
+                    recentJobs.take(5).forEach { job ->
+                        Column(verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(job.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Длительность: ${job.durationMs / 1000} сек. • ${java.text.DateFormat.getDateTimeInstance().format(java.util.Date(job.createdAt))}", color = Color(0xFF91A7C2), fontSize = 10.sp)
+                            Text("Видео и обложка сохранены в галерее телефона.", color = Color(0xFF72D6A0), fontSize = 10.sp)
+                        }
+                        HorizontalDivider(color = Color(0xFF263A55))
+                    }
+                }
             }
         }
         Text("МАТЕРИАЛЫ", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
@@ -864,6 +888,7 @@ private fun ContentFarmScreen(
                             val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
                             val title = selectedEpisode?.name ?: selectedFilm?.title ?: "Мой ролик"
                             val qc = onFinalizeExport(selected, title, saved, startMs)
+                            recentJobs = onRecentJobs()
                             "Готово: $saved сохранён в Movies/JARVIS Content Farm. $qc".also {
                                 if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
                                 if (selectedEpisode != null) { onMarkEpisodeUsed(selectedEpisode!!); usedEpisodeCount = onUsedEpisodeCount(); selectedEpisode = null }
@@ -905,6 +930,7 @@ private fun ContentFarmScreen(
                                 val rendered = onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
                                 val title = selectedEpisode?.name ?: selectedFilm?.title ?: "Автоматический ролик ${index + 1}"
                                 onFinalizeExport(selected, title, rendered, scene.startMs)
+                                recentJobs = onRecentJobs()
                                 results += rendered
                             }
                             val adCount = productionScenes.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
