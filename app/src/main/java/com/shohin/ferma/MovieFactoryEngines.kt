@@ -167,7 +167,7 @@ data class ExportCheck(val valid: Boolean, val durationMs: Long, val width: Int,
 
 /** Decode-based MP4 check. Only QC-passing jobs should be added to the no-repeat ledger. */
 object ExportQualityControl {
-    suspend fun inspect(context: Context, uri: Uri, minDurationMs: Long = 5000L): ExportCheck = withContext(Dispatchers.IO) {
+    suspend fun inspect(context: Context, uri: Uri, minDurationMs: Long = 5000L, maxDurationMs: Long? = null): ExportCheck = withContext(Dispatchers.IO) {
         val errors = mutableListOf<String>(); val r = MediaMetadataRetriever()
         var duration = 0L; var width = 0; var height = 0
         try {
@@ -176,6 +176,7 @@ object ExportQualityControl {
             width = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
             height = r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
             if (duration < minDurationMs) errors += "MP4 пустой или слишком короткий"
+            if (maxDurationMs != null && duration > maxDurationMs) errors += "MP4 длиннее допустимых ${maxDurationMs / 1000} секунд"
             if (width <= 0 || height <= 0) errors += "Не определены размеры видео"
             if (width > 0 && height > 0 && width.toFloat() / height >= 1f) errors += "Видео не вертикальное"
             val frame = r.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST)
