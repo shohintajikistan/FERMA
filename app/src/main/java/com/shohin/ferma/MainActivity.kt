@@ -165,6 +165,9 @@ class MainActivity : ComponentActivity() {
                     ContentFarmScreen(
                         onRenderVideo = { uri, startMs, endMs, adUri, subtitles -> transcodeAndSave(uri, startMs, endMs, adUri, subtitles) },
                         onRenderTeaserVideo = { uri, clips, adUri, subtitles, title -> transcodeTeaserAndSave(uri, clips, adUri, subtitles, title) },
+                        onFinalizeExport = { source, title, videoName, frameMs ->
+                            finalizeMovieExport(source, title, videoName, frameMs)
+                        },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
                         onReadSubtitleFile = { uri -> readSubtitleFile(uri) },
                         onIsRussianModelReady = { LocalRussianAsr.isModelReady(this@MainActivity) },
@@ -359,6 +362,29 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    private suspend fun finalizeMovieExport(source: Uri, title: String, videoName: String, frameMs: Long): String {
+        val videoUri = withContext(Dispatchers.IO) {
+            val projection = arrayOf(MediaStore.Video.Media._ID)
+            contentResolver.query(
+                MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+                projection,
+                "${MediaStore.Video.Media.DISPLAY_NAME} = ?",
+                arrayOf(videoName),
+                "${MediaStore.Video.Media.DATE_ADDED} DESC"
+            )?.use { cursor ->
+                if (cursor.moveToFirst()) {
+                    val id = cursor.getLong(cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID))
+                    Uri.withAppendedPath(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id.toString())
+                } else null
+            }
+        } ?: error("Экспорт создан, но файл не найден в галерее для проверки")
+        val check = ExportQualityControl.inspect(this, videoUri)
+        if (!check.valid) error("Проверка MP4 не пройдена: ${check.errors.joinToString("; ")}")
+        val coverUri = MovieCoverGenerator.create(this, source, frameMs, title)
+        MovieFactoryJobHistory.record(this, title, source.toString(), videoUri.toString(), coverUri.toString(), check)
+        return "MP4 проверен (${check.width}×${check.height}, ${check.durationMs / 1000} сек.); обложка: ${coverUri.lastPathSegment}"
+    }
+
     private suspend fun saveRenderedFileToGallery(file: File): String = withContext(Dispatchers.IO) {
         val resolver = contentResolver
         val name = "JARVIS_${System.currentTimeMillis()}.mp4"
@@ -395,6 +421,7 @@ class MainActivity : ComponentActivity() {
 private fun ContentFarmScreen(
     onRenderVideo: suspend (Uri, Long, Long?, Uri?, List<SubtitleCue>?) -> String,
     onRenderTeaserVideo: suspend (Uri, List<SceneClip>, Uri?, List<SubtitleCue>?, String) -> String,
+    onFinalizeExport: suspend (Uri, String, String, Long) -> String,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onReadSubtitleFile: suspend (Uri) -> String,
     onIsRussianModelReady: () -> Boolean,
@@ -631,12 +658,13 @@ private fun ContentFarmScreen(
                                                 }
                                                 status = "Собираю трейлер из " + teaserScenes.size + " моментов разных частей фильма…"
                                                 val saved = onRenderTeaserVideo(downloaded, teaserScenes, matchedAd, cues.takeIf { it.isNotEmpty() }, film.title)
+                                                val qc = onFinalizeExport(downloaded, film.title, saved, teaserScenes.first().startMs)
                                                 onMarkFilmUsed(film)
                                                 usedFilmCount = onUsedFilmCount()
                                                 selectedFilm = null
                                                 filmCopies = emptyList()
                                                 rightsConfirmed = false
-                                                status = "ГОТОВО! Трейлер из " + teaserScenes.size + " разных фрагментов фильма «" + film.title + "» сохранён в Movies/JARVIS Content Farm: " + saved
+                                                status = "ГОТОВО! Трейлер из " + teaserScenes.size + " разных фрагментов фильма «" + film.title + "» сохранён. " + qc
                                             } catch (error: Exception) {
                                                 status = "Не удалось создать ролик: ${error.message ?: "ошибка"}. Фильм не отмечен использованным."
                                             } finally {
@@ -834,7 +862,9 @@ private fun ContentFarmScreen(
                     scope.launch {
                         status = try {
                             val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
-                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}.".also {
+                            val title = selectedEpisode?.name ?: selectedFilm?.title ?: "Мой ролик"
+                            val qc = onFinalizeExport(selected, title, saved, startMs)
+                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. $qc".also {
                                 if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
                                 if (selectedEpisode != null) { onMarkEpisodeUsed(selectedEpisode!!); usedEpisodeCount = onUsedEpisodeCount(); selectedEpisode = null }
                             }
@@ -872,7 +902,10 @@ private fun ContentFarmScreen(
                                     SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs)
                                 }
                                 status = "Создаю лучший фрагмент ${index + 1}/${productionScenes.size}…"
-                                results += onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
+                                val rendered = onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
+                                val title = selectedEpisode?.name ?: selectedFilm?.title ?: "Автоматический ролик ${index + 1}"
+                                onFinalizeExport(selected, title, rendered, scene.startMs)
+                                results += rendered
                             }
                             val adCount = productionScenes.count { scene -> adAsset != null && SceneHighlightAnalyzer.isAdRelevant(adDescription, subtitleCues, scene.startMs, scene.endMs) }
                             if (results.isNotEmpty() && selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
