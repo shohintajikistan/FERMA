@@ -60,7 +60,8 @@ object SeriesCatalogSearch {
                 val show = root.optJSONObject(i)?.optJSONObject("show") ?: continue
                 val id = show.optLong("id"); val name = show.optString("name").trim()
                 if (id > 0 && name.isNotBlank()) add(SeriesShow(id, name, show.optString("premiered").takeIf { it.isNotBlank() },
-                    show.optString("summary").replace(Regex("<[^>]*>"), "").takeIf { it.isNotBlank() }, show.optString("url"),\n                    show.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } } ?: emptyList()))
+                    show.optString("summary").replace(Regex("<[^>]*>"), "").takeIf { it.isNotBlank() }, show.optString("url"),
+                    show.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } } ?: emptyList()))
             }
         }
     }
