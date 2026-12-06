@@ -7,7 +7,7 @@ import org.junit.Test
 class MovieCommandParserTest {
     @Test fun detectsFilmRequest() {
         val command = MovieCommandParser.parse("Найди фильм про дружбу")
-        assertEquals(ContentType.FILM, command.type)
+        assertEquals(ContentType.FILM, command.contentType)
     }
 
     @Test fun detectsSeriesRequest() {
