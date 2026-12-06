@@ -516,7 +516,7 @@ private fun ContentFarmScreen(
         Card(colors = CardDefaults.cardColors(containerColor = Color(0xFF14243B)), shape = RoundedCornerShape(18.dp)) {
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("КИНОПОИСК 1980–2026", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Text("Найди фильм в каталоге и добавь его в историю производства. Уже использованные фильмы JARVIS будет помечать и пропускать.", color = Color(0xFFA9BCD4), fontSize = 11.sp)
+                Text("Опиши своими словами тему, жанр или сюжет. JARVIS ищет фильмы и сериалы, показывает сезоны и эпизоды и пропускает уже использованные материалы.", color = Color(0xFFA9BCD4), fontSize = 11.sp)
                 OutlinedTextField(value = filmQuery, onValueChange = { filmQuery = it }, label = { Text("Тема, жанр или название") }, placeholder = { Text("Например: дружба молодёжи, приключения, фантастика") }, modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 3)
                 Button(onClick = {
                     if (filmQuery.trim().length < 2) status = "Введи название фильма для поиска"
@@ -524,19 +524,23 @@ private fun ContentFarmScreen(
                         busy = true
                         status = "Ищу фильмы и сериалы по теме, жанру и названию…"
                         scope.launch {
-                            try {
-                                filmResults = onSearchFilms(filmQuery)
-                                seriesResults = onSearchSeries(filmQuery)
-                                selectedSeries = null
-                                seriesEpisodes = emptyList()
-                                status = "Найдено фильмов: ${filmResults.size}; сериалов по теме и названию: ${seriesResults.size}. Выбери результат."
-                            } catch (error: Exception) {
-                                status = "Поиск фильмов не удался: ${error.message ?: "ошибка сети"}"
+                            var filmError: String? = null
+                            var seriesError: String? = null
+                            filmResults = try { onSearchFilms(filmQuery) } catch (error: Exception) {
+                                filmError = error.message ?: "ошибка каталога фильмов"
+                                emptyList()
                             }
-                            busy = false
+                            seriesResults = try { onSearchSeries(filmQuery) } catch (error: Exception) {
+                                seriesError = error.message ?: "ошибка каталога сериалов"
+                                emptyList()
+                            }
+                            selectedSeries = null
+                            seriesEpisodes = emptyList()
+                            status = "Фильмов: ${filmResults.size}; сериалов: ${seriesResults.size}." +
+                                listOfNotNull(filmError?.let { "Фильмы: $it" }, seriesError?.let { "Сериалы: $it" }).joinToString(" ")
                         }
                     }
-                }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("ИСКАТЬ ФИЛЬМЫ") }
+                }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("ИСКАТЬ ФИЛЬМЫ И СЕРИАЛЫ") }
                 Text("Уже использовано фильмов: $usedFilmCount", color = Color(0xFF9DB8D4), fontSize = 11.sp)
                 Text("Использовано эпизодов: $usedEpisodeCount", color = Color(0xFF9DB8D4), fontSize = 11.sp)
                 selectedFilm?.let { film ->
