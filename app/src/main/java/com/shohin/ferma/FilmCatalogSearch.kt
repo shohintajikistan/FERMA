@@ -24,14 +24,21 @@ object FilmCatalogSearch {
         withContext(Dispatchers.IO) {
             require(query.trim().length >= 2) { "Введи хотя бы 2 буквы названия фильма" }
             require(fromYear in 1888..2026 && toYear in fromYear..2026) { "Проверь диапазон годов" }
-            val safeQuery = query.trim().replace("\\", "\\\\").replace("\"", "\\\"")
+            val terms = intentTerms(query)
+            val safeTerms = terms.map { it.replace("\\", "\\\\").replace("\"", "\\\"") }
+            val filterExpression = safeTerms.joinToString(" || ") { term -> "(CONTAINS(LCASE(STR(?filmLabel)), LCASE(\"$term\")) || (BOUND(?genreLabel) && CONTAINS(LCASE(STR(?genreLabel)), LCASE(\"$term\"))))" }
             val sparql = """
                 SELECT ?film ?filmLabel ?date WHERE {
                   ?film wdt:P31/wdt:P279* wd:Q11424;
                         wdt:P577 ?date.
                   ?film rdfs:label ?filmLabel.
+                  OPTIONAL {
+                    ?film wdt:P136 ?genre.
+                    ?genre rdfs:label ?genreLabel.
+                    FILTER(LANG(?genreLabel) = "ru" || LANG(?genreLabel) = "en")
+                  }
                   FILTER(LANG(?filmLabel) = "ru" || LANG(?filmLabel) = "en")
-                  FILTER(CONTAINS(LCASE(STR(?filmLabel)), LCASE("$safeQuery")))
+                  FILTER($filterExpression)
                   FILTER(YEAR(?date) >= $fromYear && YEAR(?date) <= $toYear)
                 }
                 ORDER BY DESC(?date)
@@ -95,4 +102,20 @@ object FilmUsageLedger {
 
     private fun prefs(context: Context) =
         context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+
+    /** Expands Russian requests into title and genre keywords. */
+    private fun intentTerms(query: String): List<String> {
+        val q = query.lowercase()
+        val terms = mutableListOf<String>()
+        val cleaned = q.replace(Regex("найди|найти|ищи|подбери|поиск|фильм|кино|сериал|серию|серия|эпизод|про|для|что|нибудь|мне|хочу"), " ")
+        terms += cleaned.replace(Regex("[^\\p{L}\\p{N} ]"), " ").split(Regex("\\s+")).filter { it.length >= 3 }
+        if (listOf("друж", "друг", "товарищ").any(q::contains)) terms += listOf("друж", "friendship", "buddy film", "buddy")
+        if (listOf("молод", "подрост", "школ", "студент").any(q::contains)) terms += listOf("молод", "youth film", "teen film", "coming-of-age", "coming of age")
+        if (listOf("приключ", "путешеств", "поход").any(q::contains)) terms += listOf("приключ", "adventure film", "adventure")
+        if (listOf("фантаст", "космос", "иноплан", "будущ").any(q::contains)) terms += listOf("фантаст", "science fiction", "science fiction film", "sci-fi", "fantasy")
+        if (listOf("любов", "роман").any(q::contains)) terms += listOf("роман", "romance film", "romance")
+        if (q.contains("комед")) terms += listOf("комедия", "comedy film", "comedy")
+        if (q.contains("боев")) terms += listOf("боевик", "action film", "action")
+        return terms.distinct().take(12)
+    }
 }
