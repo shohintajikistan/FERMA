@@ -19,9 +19,9 @@ data class SceneClip(
 )
 
 /**
- * Teaser moment selector. Combines low-resolution visual activity with dialogue
- * signals from local ASR subtitles, then deliberately selects across story phases.
- * This is a transparent heuristic, not a model that understands plot or characters.
+ * Teaser moment selector. Scores visual motion, contrast, scene activity and
+ * subtitle dialogue, then selects non-overlapping moments across the timeline.
+ * This is a lightweight highlight heuristic, not a plot-understanding model.
  */
 object SceneHighlightAnalyzer {
     private const val SAMPLE_STEP_MS = 1_000L
@@ -47,7 +47,6 @@ object SceneHighlightAnalyzer {
         val retriever = MediaMetadataRetriever()
         try {
             retriever.setDataSource(context, source)
-            val storyMap = NarrativeAnalysisEngine.analyze(cues, durationMs)
             val samples = mutableListOf<Pair<Long, Double>>()
             var previous: IntArray? = null
             var time = 0L
@@ -106,16 +105,13 @@ object SceneHighlightAnalyzer {
                     val dialogueDensity = (relatedCues.size.toDouble() / max(1.0, (end - start) / 1_000.0)).coerceAtMost(1.0)
                     val dialogueScore = (intrigueHits * 2.0 + punctuation * 0.7 + dialogueDensity * 3.0).coerceAtMost(10.0)
                     val combined = visualMean * 0.52 + visualPeak * 0.18 + dialogueScore * 2.2
-                    val storyEvents = storyMap.events.filter { it.endMs > start && it.startMs < end }
-                    val strongestEvent = storyEvents.maxByOrNull {
-                        it.conflictScore + it.intrigueScore + it.relationshipScore - it.spoilerRisk * 2.0
-                    }
-                    val storyBonus = NarrativeAnalysisEngine.scoreWindow(storyMap, start, end) * 2.4
-                    val storyRole = strongestEvent?.role?.displayName ?: "Эвристический фрагмент"
-                    val storyReason = NarrativeAnalysisEngine.explanation(storyMap, start, end)
-                    val storyConfidence = strongestEvent?.confidence ?: 0.0
                     candidates += SceneClip(
-                        start, end, combined + storyBonus, storyRole, storyReason, storyConfidence
+                        start,
+                        end,
+                        combined,
+                        "Яркий фрагмент",
+                        "Оценка движения, контраста и диалога",
+                        0.0
                     )
                 }
                 start += CLIP_STRIDE_MS
