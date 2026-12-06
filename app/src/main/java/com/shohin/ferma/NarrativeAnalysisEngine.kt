@@ -182,7 +182,7 @@ object NarrativeAnalysisEngine {
             }
             RawEvent(start, end, text.take(240), (entities + speakerLabels).distinct().take(8),
                 conflict, goal, action, consequence, relationship, intrigue,
-                spoiler.coerceAtMost(1.0), turning, resolution, evidence)
+                spoiler.coerceAtMost(1.0), turning, resolution, evidence, kind)
         }
         if (raw.isEmpty()) return NarrativeStoryMap(emptyList(), emptyList(), emptyList(), false)
 
@@ -295,7 +295,8 @@ object NarrativeAnalysisEngine {
         val startMs: Long, val endMs: Long, val summary: String, val entities: List<String>,
         val conflict: Double, val goal: Double, val action: Double, val consequence: Double,
         val relationship: Double, val intrigue: Double, val spoiler: Double,
-        val turning: Boolean, val resolution: Boolean, val evidence: List<String>
+        val turning: Boolean, val resolution: Boolean, val evidence: List<String>,
+        val kind: NarrativeEventKind = NarrativeEventKind.UNKNOWN
     )
 
     private fun isProgression(a: NarrativeEventKind, b: NarrativeEventKind): Boolean =
