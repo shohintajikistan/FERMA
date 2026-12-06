@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity() {
                         onUsedEpisodeCount = { SeriesEpisodeLedger.usedCount(this@MainActivity) },
                         onMarkEpisodeUsed = { episode -> SeriesEpisodeLedger.markUsed(this@MainActivity, episode) },
                         onSearchFilmCopies = { film -> LegalFilmCopySearch.search(film.title) },
+        onSearchEpisodeCopies = { episode -> LegalFilmCopySearch.search(episode.name) },
                         onDownloadFilmCopy = { copy -> LegalFilmCopySearch.download(this@MainActivity, copy) },
                         onOpenFilmSourcePage = { address -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) },
                         onIsFilmUsed = { id -> FilmUsageLedger.isUsed(this@MainActivity, id) },
@@ -438,6 +439,7 @@ private fun ContentFarmScreen(
     onUsedEpisodeCount: () -> Int,
     onMarkEpisodeUsed: (SeriesEpisode) -> Unit,
     onSearchFilmCopies: suspend (FilmCandidate) -> List<LicensedFilmCopy>,
+    onSearchEpisodeCopies: suspend (SeriesEpisode) -> List<LicensedFilmCopy>,
     onDownloadFilmCopy: suspend (LicensedFilmCopy) -> Uri,
     onOpenFilmSourcePage: (String) -> Unit,
     onIsFilmUsed: (String) -> Boolean,
@@ -457,6 +459,8 @@ private fun ContentFarmScreen(
     var selectedSeries by remember { mutableStateOf<SeriesShow?>(null) }
     var seriesEpisodes by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
     var selectedEpisode by remember { mutableStateOf<SeriesEpisode?>(null) }
+    var episodeCopies by remember { mutableStateOf<List<LicensedFilmCopy>>(emptyList()) }
+    var episodeRightsConfirmed by rememberSaveable { mutableStateOf(false) }
     var usedEpisodeCount by remember { mutableIntStateOf(onUsedEpisodeCount()) }
     var selectedFilm by remember { mutableStateOf<FilmCandidate?>(null) }
     var filmCopies by remember { mutableStateOf<List<LicensedFilmCopy>>(emptyList()) }
@@ -730,12 +734,92 @@ private fun ContentFarmScreen(
                             episode.summary?.takeIf { it.isNotBlank() }?.let { Text(it.take(240), color = Color(0xFFA9BCD4), fontSize = 10.sp) }
                             OutlinedButton(onClick = {
                                 selectedEpisode = episode
-                                status = "Выбран эпизод С${episode.season} Э${episode.number}. Теперь выбери соответствующий видеофайл в разделе «Материалы» и создай ролик. Эпизод будет отмечен использованным только после успешного экспорта."
+                                episodeCopies = emptyList()
+                                episodeRightsConfirmed = false
+                                status = "Выбран эпизод С${episode.season} Э${episode.number}. Найди разрешённую видеокопию, проверь лицензию и создай ролик."
                             }, modifier = Modifier.fillMaxWidth()) { Text(if (selectedEpisode?.id == episode.id) "ЭПИЗОД ВЫБРАН" else "ВЫБРАТЬ ЭПИЗОД") }
                         }
                         HorizontalDivider(color = Color(0xFF263A55))
                     }
-                    Text("Каталог показывает описания эпизодов, но не сами видеофайлы и не разрешение на их использование.", color = Color(0xFFFFC27A), fontSize = 10.sp)
+                    selectedEpisode?.let { episode ->
+                        Text("ВЫБРАНО: С${episode.season} Э${episode.number} — ${episode.name}", color = Color(0xFF72D6A0), fontWeight = FontWeight.Bold, fontSize = 11.sp)
+                        OutlinedButton(
+                            enabled = !busy,
+                            onClick = {
+                                busy = true
+                                episodeCopies = emptyList()
+                                episodeRightsConfirmed = false
+                                status = "Ищу видеокопии эпизода с разрешающими лицензиями…"
+                                scope.launch {
+                                    try {
+                                        episodeCopies = onSearchEpisodeCopies(episode)
+                                        status = "Найдено копий эпизода по метаданным: ${episodeCopies.size}. Проверь каждую страницу источника."
+                                    } catch (error: Exception) {
+                                        status = "Поиск копий эпизода не удался: ${error.message ?: "ошибка"}"
+                                    } finally { busy = false }
+                                }
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) { Text("НАЙТИ РАЗРЕШЁННЫЕ ВИДЕОКОПИИ ЭПИЗОДА") }
+                        episodeCopies.forEach { copy ->
+                            Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(copy.title, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                                Text("Лицензия: ${copy.licenseUrl.substringAfterLast('/')}", color = Color(0xFF8EB5D9), fontSize = 10.sp)
+                                Text("Источник: Internet Archive. Метаданные и лицензия указаны загрузившим пользователем и требуют ручной проверки.", color = Color(0xFFFFC27A), fontSize = 10.sp)
+                                TextButton(onClick = { onOpenFilmSourcePage(copy.sourcePage) }) { Text("ПРОВЕРИТЬ СТРАНИЦУ И ЛИЦЕНЗИЮ") }
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = episodeRightsConfirmed, onCheckedChange = { episodeRightsConfirmed = it }, enabled = !busy)
+                                    Text("Я проверил права на скачивание, изменение и использование этого эпизода.", color = Color(0xFFA9BCD4), fontSize = 10.sp)
+                                }
+                                TextButton(
+                                    enabled = !busy && episodeRightsConfirmed,
+                                    onClick = {
+                                        busy = true
+                                        status = "Загружаю разрешённую копию эпизода и подготавливаю ролик…"
+                                        scope.launch {
+                                            try {
+                                                val downloaded = onDownloadFilmCopy(copy)
+                                                sourceUriText = downloaded.toString()
+                                                val info = onReadVideoInfo(downloaded)
+                                                sourceInfo = info
+                                                require(info.durationMs >= 5_000L) { "Видео эпизода слишком короткое" }
+                                                val cues = if (selectedModelReady) {
+                                                    status = "Распознаю речь в эпизоде локально…"
+                                                    try {
+                                                        onGenerateSubtitles(downloaded, selectedLanguage).also {
+                                                            subtitleCues = it
+                                                            subtitleUriText = null
+                                                        }
+                                                    } catch (_: Exception) { emptyList() }
+                                                } else emptyList()
+                                                status = "Выбираю выразительные сцены эпизода…"
+                                                val scenes = onAnalyzeScenes(downloaded, info.durationMs, cues)
+                                                require(scenes.size >= 2) { "Не удалось найти минимум два подходящих фрагмента эпизода" }
+                                                val matchedAd = adAsset?.takeIf {
+                                                    scenes.any { scene -> SceneHighlightAnalyzer.isAdRelevant(adDescription, cues, scene.startMs, scene.endMs) }
+                                                }
+                                                val title = "${show.name} — ${episode.name}"
+                                                status = "Монтирую ролик из ${scenes.size} сцен эпизода…"
+                                                val saved = onRenderTeaserVideo(downloaded, scenes, matchedAd, cues.takeIf { it.isNotEmpty() }, title)
+                                                val qc = onFinalizeExport(downloaded, title, saved, scenes.first().startMs, 60_000L)
+                                                recentJobs = onRecentJobs()
+                                                onMarkEpisodeUsed(episode)
+                                                usedEpisodeCount = onUsedEpisodeCount()
+                                                selectedEpisode = null
+                                                episodeCopies = emptyList()
+                                                episodeRightsConfirmed = false
+                                                status = "ГОТОВО! Ролик по эпизоду «${episode.name}» сохранён. $qc"
+                                            } catch (error: Exception) {
+                                                status = "Не удалось создать ролик по эпизоду: ${error.message ?: "ошибка"}. Эпизод не отмечен использованным."
+                                            } finally { busy = false }
+                                        }
+                                    }
+                                ) { Text("СКАЧАТЬ И СОЗДАТЬ РОЛИК ИЗ ЭПИЗОДА") }
+                            }
+                            HorizontalDivider(color = Color(0xFF263A55))
+                        }
+                    }
+                    Text("Каталог показывает описания эпизодов, но не сами видеофайлы и не разрешение на их использование. Совпадение названия в архиве не доказывает, что найден именно этот эпизод.", color = Color(0xFFFFC27A), fontSize = 10.sp)
                 }
                 Text("Поиск видеокопий пока работает через Internet Archive. Автозагрузка допускается только для CC0, Public Domain Mark, CC BY и CC BY-SA; лицензия в архиве указана загрузившим пользователем и требует проверки на странице источника. NC/ND и неизвестные лицензии не загружаются.", color = Color(0xFF7F94AE), fontSize = 10.sp)
             }
