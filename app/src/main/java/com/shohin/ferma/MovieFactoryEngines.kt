@@ -47,7 +47,7 @@ object MovieCommandParser {
     }
 }
 
-data class SeriesShow(val id: Long, val name: String, val premiered: String?, val summary: String?, val sourceUrl: String)
+data class SeriesShow(val id: Long, val name: String, val premiered: String?, val summary: String?, val sourceUrl: String, val genres: List<String> = emptyList())
 data class SeriesEpisode(val id: Long, val showId: Long, val season: Int, val number: Int, val name: String, val premiered: String?, val summary: String?, val sourceUrl: String)
 
 /** TVMaze metadata catalogue: it does not provide video files or usage rights. */
@@ -60,10 +60,57 @@ object SeriesCatalogSearch {
                 val show = root.optJSONObject(i)?.optJSONObject("show") ?: continue
                 val id = show.optLong("id"); val name = show.optString("name").trim()
                 if (id > 0 && name.isNotBlank()) add(SeriesShow(id, name, show.optString("premiered").takeIf { it.isNotBlank() },
-                    show.optString("summary").replace(Regex("<[^>]*>"), "").takeIf { it.isNotBlank() }, show.optString("url")))
+                    show.optString("summary").replace(Regex("<[^>]*>"), "").takeIf { it.isNotBlank() }, show.optString("url"),\n                    show.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } } ?: emptyList()))
             }
         }
     }
+    /** Search series by title, genre and synopsis themes; TVMaze provides metadata only. */
+    suspend fun discover(query: String): List<SeriesShow> = withContext(Dispatchers.IO) {
+        require(query.trim().length >= 2) { "Опиши тему или жанр минимум двумя символами" }
+        val aliases = themeAliases(query)
+        val found = linkedMapOf<Long, Pair<SeriesShow, Int>>()
+        search(query).forEach { found[it.id] = it to 10 }
+        for (page in 0..1) {
+            val root = JSONArray(get("https://api.tvmaze.com/shows?page=" + page))
+            for (i in 0 until root.length()) {
+                val show = root.optJSONObject(i) ?: continue
+                val id = show.optLong("id"); val name = show.optString("name").trim()
+                if (id <= 0 || name.isBlank()) continue
+                val summary = show.optString("summary").replace(Regex("<[^>]*>"), " ").replace(Regex("\\s+"), " ").trim()
+                val genres = show.optJSONArray("genres")?.let { g -> (0 until g.length()).map { g.optString(it) } } ?: emptyList()
+                val item = SeriesShow(id, name, show.optString("premiered").takeIf { it.isNotBlank() }, summary.takeIf { it.isNotBlank() }, show.optString("url"), genres)
+                val haystack = (name + " " + summary + " " + genres.joinToString(" ")).lowercase(Locale.ROOT)
+                val score = aliases.count { haystack.contains(it) } * 3 + queryTokens(query).count { haystack.contains(it) }
+                if (score > 0) found[id] = item to maxOf(found[id]?.second ?: 0, score)
+            }
+        }
+        found.values.sortedByDescending { it.second }.map { it.first }.take(30)
+    }
+
+    fun rankEpisodes(episodes: List<SeriesEpisode>, query: String): List<SeriesEpisode> {
+        val terms = themeAliases(query) + queryTokens(query)
+        return episodes.sortedByDescending { episode ->
+            val haystack = (episode.name + " " + episode.summary.orEmpty()).lowercase(Locale.ROOT)
+            terms.distinct().count { haystack.contains(it) }
+        }
+    }
+
+    private fun themeAliases(query: String): List<String> {
+        val q = query.lowercase(Locale.ROOT)
+        val terms = mutableListOf<String>()
+        if (listOf("друж", "друг", "товарищ", "friend", "buddy").any(q::contains)) terms += listOf("friend", "friendship", "buddy", "together", "team")
+        if (listOf("молод", "подрост", "школ", "студент", "youth", "teen").any(q::contains)) terms += listOf("teen", "young", "youth", "school", "student", "college")
+        if (listOf("приключ", "путешеств", "поход", "adventure", "journey").any(q::contains)) terms += listOf("adventure", "journey", "quest", "expedition", "travel")
+        if (listOf("фантаст", "космос", "иноплан", "будущ", "fantasy", "sci-fi").any(q::contains)) terms += listOf("science fiction", "sci-fi", "fantasy", "space", "alien", "future", "supernatural")
+        if (listOf("любов", "роман", "love", "romance").any(q::contains)) terms += listOf("love", "romance", "romantic")
+        if (listOf("детектив", "расслед", "detective", "mystery").any(q::contains)) terms += listOf("mystery", "detective", "crime", "investigation")
+        if (listOf("комед", "смешн", "comedy").any(q::contains)) terms += listOf("comedy", "humor", "funny")
+        return terms.distinct()
+    }
+
+    private fun queryTokens(query: String): List<String> = query.lowercase(Locale.ROOT)
+        .replace(Regex("[^\\p{L}\\p{N} ]"), " ").split(Regex("\\s+"))
+        .filter { it.length >= 4 && it !in setOf("найди", "ищи", "подбери", "фильм", "сериал", "серия", "эпизод", "про", "для", "что", "нибудь", "мне", "хочу", "какой", "какое", "интересное", "интересный") }
     suspend fun episodes(showId: Long): List<SeriesEpisode> = withContext(Dispatchers.IO) {
         require(showId > 0)
         val root = JSONArray(get("https://api.tvmaze.com/shows/" + showId + "/episodes"))
