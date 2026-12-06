@@ -45,3 +45,19 @@ class ReusableLicensePolicyTest {
         assertEquals(false, LegalFilmCopySearch.isReusableLicense("All rights reserved"))
     }
 }
+
+class SubtitleAndAdMatchingTest {
+    @Test fun parsesTimedSrtSubtitles() {
+        val cues = parseSrt("1\\n00:00:01,000 --> 00:00:02,500\\nПривет, мир!\\n\\n2\\n00:00:03,000 --> 00:00:04,000\\nДо встречи")
+        assertEquals(2, cues.size)
+        assertEquals(1_000L, cues[0].startMs)
+        assertEquals(2_500L, cues[0].endMs)
+        assertEquals("Привет, мир!", cues[0].text)
+    }
+
+    @Test fun matchesAdOnlyWhenSubtitleTextSharesMeaningfulTerms() {
+        val cues = listOf(SubtitleCue(0L, 3_000L, "Попробуй горячий кофе сегодня"))
+        assertTrue(SceneHighlightAnalyzer.isAdRelevant("кофе", cues, 0L, 2_000L))
+        assertEquals(false, SceneHighlightAnalyzer.isAdRelevant("новый смартфон", cues, 0L, 2_000L))
+    }
+}
