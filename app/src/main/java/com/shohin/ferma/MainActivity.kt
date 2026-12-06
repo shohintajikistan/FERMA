@@ -166,7 +166,7 @@ class MainActivity : ComponentActivity() {
                         onRenderVideo = { uri, startMs, endMs, adUri, subtitles -> transcodeAndSave(uri, startMs, endMs, adUri, subtitles) },
                         onRenderTeaserVideo = { uri, clips, adUri, subtitles, title -> transcodeTeaserAndSave(uri, clips, adUri, subtitles, title) },
                         onFinalizeExport = { source, title, videoName, frameMs ->
-                            finalizeMovieExport(source, title, videoName, frameMs)
+                            finalizeMovieExport(source, title, videoName, frameMs, maxDurationMs)
                         },
                         onRecentJobs = { MovieFactoryJobHistory.recent(this@MainActivity) },
                         onReadVideoInfo = { uri -> readVideoInfo(uri) },
@@ -363,7 +363,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private suspend fun finalizeMovieExport(source: Uri, title: String, videoName: String, frameMs: Long): String {
+    private suspend fun finalizeMovieExport(source: Uri, title: String, videoName: String, frameMs: Long, maxDurationMs: Long?): String {
         val videoUri = withContext(Dispatchers.IO) {
             val projection = arrayOf(MediaStore.Video.Media._ID)
             contentResolver.query(
@@ -379,7 +379,7 @@ class MainActivity : ComponentActivity() {
                 } else null
             }
         } ?: error("Экспорт создан, но файл не найден в галерее для проверки")
-        val check = ExportQualityControl.inspect(this, videoUri)
+        val check = ExportQualityControl.inspect(this, videoUri, minDurationMs = if (maxDurationMs != null) 30_000L else 5_000L, maxDurationMs = maxDurationMs)
         if (!check.valid) error("Проверка MP4 не пройдена: ${check.errors.joinToString("; ")}")
         val coverUri = MovieCoverGenerator.create(this, source, frameMs, title)
         MovieFactoryJobHistory.record(this, title, source.toString(), videoUri.toString(), coverUri.toString(), check)
@@ -422,7 +422,7 @@ class MainActivity : ComponentActivity() {
 private fun ContentFarmScreen(
     onRenderVideo: suspend (Uri, Long, Long?, Uri?, List<SubtitleCue>?) -> String,
     onRenderTeaserVideo: suspend (Uri, List<SceneClip>, Uri?, List<SubtitleCue>?, String) -> String,
-    onFinalizeExport: suspend (Uri, String, String, Long) -> String,
+    onFinalizeExport: suspend (Uri, String, String, Long, Long?) -> String,
     onRecentJobs: () -> List<MovieJobSummary>,
     onReadVideoInfo: suspend (Uri) -> VideoInfo,
     onReadSubtitleFile: suspend (Uri) -> String,
@@ -661,7 +661,7 @@ private fun ContentFarmScreen(
                                                 }
                                                 status = "Собираю трейлер из " + teaserScenes.size + " моментов разных частей фильма…"
                                                 val saved = onRenderTeaserVideo(downloaded, teaserScenes, matchedAd, cues.takeIf { it.isNotEmpty() }, film.title)
-                                                val qc = onFinalizeExport(downloaded, film.title, saved, teaserScenes.first().startMs)
+                                                val qc = onFinalizeExport(downloaded, film.title, saved, teaserScenes.first().startMs, 60_000L)
                                                 recentJobs = onRecentJobs()
                                                 onMarkFilmUsed(film)
                                                 usedFilmCount = onUsedFilmCount()
@@ -887,7 +887,7 @@ private fun ContentFarmScreen(
                         status = try {
                             val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
                             val title = selectedEpisode?.name ?: selectedFilm?.title ?: "Мой ролик"
-                            val qc = onFinalizeExport(selected, title, saved, startMs)
+                            val qc = onFinalizeExport(selected, title, saved, startMs, null)
                             recentJobs = onRecentJobs()
                             "Готово: $saved сохранён в Movies/JARVIS Content Farm. $qc".also {
                                 if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
@@ -929,7 +929,7 @@ private fun ContentFarmScreen(
                                 status = "Создаю лучший фрагмент ${index + 1}/${productionScenes.size}…"
                                 val rendered = onRenderVideo(selected, scene.startMs, scene.endMs, matchedAd, subtitleCues.takeIf { it.isNotEmpty() })
                                 val title = selectedEpisode?.name ?: selectedFilm?.title ?: "Автоматический ролик ${index + 1}"
-                                onFinalizeExport(selected, title, rendered, scene.startMs)
+                                onFinalizeExport(selected, title, rendered, scene.startMs, null)
                                 recentJobs = onRecentJobs()
                                 results += rendered
                             }
