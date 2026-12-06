@@ -12,7 +12,7 @@ class MovieCommandParserTest {
 
     @Test fun detectsSeriesRequest() {
         val command = MovieCommandParser.parse("Найди сериал про молодёжь")
-        assertEquals(ContentType.SERIES, command.type)
+        assertEquals(ContentType.SERIES, command.contentType)
     }
 
     @Test fun detectsScienceFictionGenre() {
@@ -48,7 +48,7 @@ class ReusableLicensePolicyTest {
 
 class SubtitleAndAdMatchingTest {
     @Test fun parsesTimedSrtSubtitles() {
-        val cues = parseSrt("1\\n00:00:01,000 --> 00:00:02,500\\nПривет, мир!\\n\\n2\\n00:00:03,000 --> 00:00:04,000\\nДо встречи")
+        val cues = parseSrt("1\n00:00:01,000 --> 00:00:02,500\nПривет, мир!\n\n2\n00:00:03,000 --> 00:00:04,000\nДо встречи")
         assertEquals(2, cues.size)
         assertEquals(1_000L, cues[0].startMs)
         assertEquals(2_500L, cues[0].endMs)
