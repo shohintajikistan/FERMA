@@ -32,6 +32,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
@@ -176,6 +177,7 @@ class MainActivity : ComponentActivity() {
                         onSearchSeries = { query -> SeriesCatalogSearch.discover(query) },
                         onSearchSeriesEpisodes = { showId, query -> SeriesCatalogSearch.rankEpisodes(SeriesEpisodeLedger.filterUnused(this@MainActivity, SeriesCatalogSearch.episodes(showId)), query) },
                         onUsedEpisodeCount = { SeriesEpisodeLedger.usedCount(this@MainActivity) },
+                        onMarkEpisodeUsed = { episode -> SeriesEpisodeLedger.markUsed(this@MainActivity, episode) },
                         onSearchFilmCopies = { film -> LegalFilmCopySearch.search(film.title) },
                         onDownloadFilmCopy = { copy -> LegalFilmCopySearch.download(this@MainActivity, copy) },
                         onOpenFilmSourcePage = { address -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) },
@@ -405,6 +407,7 @@ private fun ContentFarmScreen(
     onSearchSeries: suspend (String) -> List<SeriesShow>,
     onSearchSeriesEpisodes: suspend (Long, String) -> List<SeriesEpisode>,
     onUsedEpisodeCount: () -> Int,
+    onMarkEpisodeUsed: (SeriesEpisode) -> Unit,
     onSearchFilmCopies: suspend (FilmCandidate) -> List<LicensedFilmCopy>,
     onDownloadFilmCopy: suspend (LicensedFilmCopy) -> Uri,
     onOpenFilmSourcePage: (String) -> Unit,
@@ -414,15 +417,17 @@ private fun ContentFarmScreen(
     onKeepPermission: (Uri) -> Unit
 ) {
     var sourceUriText by rememberSaveable { mutableStateOf<String?>(null) }
-    var adUriText by rememberSaveable { mutableStateOf<String?>(null) }
+    val appContext = LocalContext.current
+    var adUriText by rememberSaveable { mutableStateOf(OwnerAdLibrary.uri(appContext)?.toString()) }
     var subtitleUriText by rememberSaveable { mutableStateOf<String?>(null) }
     var subtitleCues by remember { mutableStateOf<List<SubtitleCue>>(emptyList()) }
-    var adDescription by rememberSaveable { mutableStateOf("") }
+    var adDescription by rememberSaveable { mutableStateOf(OwnerAdLibrary.description(appContext)) }
     var filmQuery by rememberSaveable { mutableStateOf("") }
     var filmResults by remember { mutableStateOf<List<FilmCandidate>>(emptyList()) }
     var seriesResults by remember { mutableStateOf<List<SeriesShow>>(emptyList()) }
     var selectedSeries by remember { mutableStateOf<SeriesShow?>(null) }
     var seriesEpisodes by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
+    var selectedEpisode by remember { mutableStateOf<SeriesEpisode?>(null) }
     var usedEpisodeCount by remember { mutableIntStateOf(onUsedEpisodeCount()) }
     var selectedFilm by remember { mutableStateOf<FilmCandidate?>(null) }
     var filmCopies by remember { mutableStateOf<List<LicensedFilmCopy>>(emptyList()) }
@@ -480,7 +485,8 @@ private fun ContentFarmScreen(
         if (uri != null) {
             onKeepPermission(uri)
             adUriText = uri.toString()
-            status = "Рекламный материал выбран. Доступ сохранён, если его поддерживает источник."
+            OwnerAdLibrary.save(appContext, uri, adDescription)
+            status = "Рекламный материал выбран и сохранён как реклама по умолчанию."
         }
     }
 
@@ -536,6 +542,7 @@ private fun ContentFarmScreen(
                             }
                             selectedSeries = null
                             seriesEpisodes = emptyList()
+                            selectedEpisode = null
                             status = "Фильмов: ${filmResults.size}; сериалов: ${seriesResults.size}." +
                                 listOfNotNull(filmError?.let { "Фильмы: $it" }, seriesError?.let { "Сериалы: $it" }).joinToString(" ")
                         }
@@ -664,6 +671,7 @@ private fun ContentFarmScreen(
                             show.summary?.takeIf { it.isNotBlank() }?.let { Text(it.take(260), color = Color(0xFFA9BCD4), fontSize = 10.sp) }
                             OutlinedButton(enabled = !busy, onClick = {
                                 selectedSeries = show
+                                selectedEpisode = null
                                 busy = true
                                 status = "Загружаю эпизоды сериала «${show.name}»…"
                                 scope.launch {
@@ -688,6 +696,10 @@ private fun ContentFarmScreen(
                             Text("С${episode.season} • Э${episode.number}: ${episode.name}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
                             Text("Дата: ${episode.premiered ?: "не указана"} • ID эпизода: ${episode.id}", color = Color(0xFF8EB5D9), fontSize = 10.sp)
                             episode.summary?.takeIf { it.isNotBlank() }?.let { Text(it.take(240), color = Color(0xFFA9BCD4), fontSize = 10.sp) }
+                            OutlinedButton(onClick = {
+                                selectedEpisode = episode
+                                status = "Выбран эпизод С${episode.season} Э${episode.number}. Теперь выбери соответствующий видеофайл в разделе «Материалы» и создай ролик. Эпизод будет отмечен использованным только после успешного экспорта."
+                            }, modifier = Modifier.fillMaxWidth()) { Text(if (selectedEpisode?.id == episode.id) "ЭПИЗОД ВЫБРАН" else "ВЫБРАТЬ ЭПИЗОД") }
                         }
                         HorizontalDivider(color = Color(0xFF263A55))
                     }
@@ -720,13 +732,13 @@ private fun ContentFarmScreen(
                 )
             }
         }
-        SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Рекламный материал выбран", adAsset != null) {
+        SelectionCard("Моя реклама", if (adAsset == null) "Выбрать рекламное видео или изображение" else "Реклама сохранена по умолчанию", adAsset != null) {
             adPicker.launch(arrayOf("video/*", "image/*"))
         }
         if (adAsset != null) {
             OutlinedTextField(
                 value = adDescription,
-                onValueChange = { adDescription = it },
+                onValueChange = { adDescription = it; OwnerAdLibrary.save(appContext, adAsset, it) },
                 label = { Text("Что рекламирует этот материал?") },
                 placeholder = { Text("Например: кофе, доставка еды, автосервис") },
                 modifier = Modifier.fillMaxWidth(),
@@ -822,7 +834,10 @@ private fun ContentFarmScreen(
                     scope.launch {
                         status = try {
                             val saved = onRenderVideo(selected, startMs, endMs, adAsset, subtitleCues.takeIf { it.isNotEmpty() })
-                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}.".also { if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null } }
+                            "Готово: $saved сохранён в Movies/JARVIS Content Farm. Вертикальный ролик 9:16${if (adAsset != null) " с рекламной вставкой в конце" else ""}.".also {
+                                if (selectedFilm != null) { onMarkFilmUsed(selectedFilm!!); usedFilmCount = onUsedFilmCount(); selectedFilm = null }
+                                if (selectedEpisode != null) { onMarkEpisodeUsed(selectedEpisode!!); usedEpisodeCount = onUsedEpisodeCount(); selectedEpisode = null }
+                            }
                         } catch (error: Exception) {
                             "Ошибка обработки: ${error.message ?: "неизвестная ошибка"}"
                         }
