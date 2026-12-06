@@ -165,7 +165,7 @@ class MainActivity : ComponentActivity() {
                     ContentFarmScreen(
                         onRenderVideo = { uri, startMs, endMs, adUri, subtitles -> transcodeAndSave(uri, startMs, endMs, adUri, subtitles) },
                         onRenderTeaserVideo = { uri, clips, adUri, subtitles, title -> transcodeTeaserAndSave(uri, clips, adUri, subtitles, title) },
-                        onFinalizeExport = { source, title, videoName, frameMs ->
+                        onFinalizeExport = { source, title, videoName, frameMs, maxDurationMs ->
                             finalizeMovieExport(source, title, videoName, frameMs, maxDurationMs)
                         },
                         onRecentJobs = { MovieFactoryJobHistory.recent(this@MainActivity) },
