@@ -195,17 +195,17 @@ object NarrativeAnalysisEngine {
                 item.turning -> NarrativeRole.TURNING_POINT
                 progress < 0.16 && (item.intrigue > 0.12 || item.goal > 0.2 || item.conflict > 0.2) -> NarrativeRole.HOOK
                 progress < 0.34 -> NarrativeRole.SETUP
+                progress > 0.62 && item.conflict > 0.25 -> NarrativeRole.CLIMAX
                 item.conflict > 0.24 && rising -> NarrativeRole.ESCALATION
                 item.conflict > 0.2 -> NarrativeRole.CONFLICT
                 progress > 0.68 && item.intrigue > 0.16 -> NarrativeRole.CLIFFHANGER
-                progress > 0.62 && item.conflict > 0.25 -> NarrativeRole.CLIMAX
                 item.relationship > 0.22 -> NarrativeRole.SETUP
                 else -> NarrativeRole.TRANSITION
             }
             val signal = maxOf(item.conflict, item.goal, item.action, item.consequence, item.relationship, item.intrigue)
             val confidence = (0.12 + signal * 0.25 +
-                if (item.entities.isNotEmpty()) 0.12 else 0.0 +
-                if (item.evidence.size >= 3) 0.08 else 0.0).coerceIn(0.12, 0.62)
+                (if (item.entities.isNotEmpty()) 0.12 else 0.0) +
+                (if (item.evidence.size >= 3) 0.08 else 0.0)).coerceIn(0.12, 0.62)
             NarrativeEvent(item.startMs, item.endMs, item.summary, item.entities,
                 item.conflict, item.relationship, item.intrigue, item.spoiler,
                 confidence, role, item.evidence, item.kind,
