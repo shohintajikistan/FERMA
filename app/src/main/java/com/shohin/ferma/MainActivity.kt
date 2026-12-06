@@ -173,6 +173,9 @@ class MainActivity : ComponentActivity() {
                         onGenerateSubtitles = { uri, language -> LocalRussianAsr.transcribeVideo(this@MainActivity, uri, language) },
                         onAnalyzeScenes = { uri, duration, cues -> SceneHighlightAnalyzer.analyze(this@MainActivity, uri, duration, cues = cues) },
                         onSearchFilms = { query -> FilmCatalogSearch.search(query) },
+                        onSearchSeries = { query -> SeriesCatalogSearch.discover(query) },
+                        onSearchSeriesEpisodes = { showId, query -> SeriesCatalogSearch.rankEpisodes(SeriesEpisodeLedger.filterUnused(this@MainActivity, SeriesCatalogSearch.episodes(showId)), query) },
+                        onUsedEpisodeCount = { SeriesEpisodeLedger.usedCount(this@MainActivity) },
                         onSearchFilmCopies = { film -> LegalFilmCopySearch.search(film.title) },
                         onDownloadFilmCopy = { copy -> LegalFilmCopySearch.download(this@MainActivity, copy) },
                         onOpenFilmSourcePage = { address -> startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(address))) },
@@ -399,6 +402,9 @@ private fun ContentFarmScreen(
     onGenerateSubtitles: suspend (Uri, String) -> List<SubtitleCue>,
     onAnalyzeScenes: suspend (Uri, Long, List<SubtitleCue>) -> List<SceneClip>,
     onSearchFilms: suspend (String) -> List<FilmCandidate>,
+    onSearchSeries: suspend (String) -> List<SeriesShow>,
+    onSearchSeriesEpisodes: suspend (Long, String) -> List<SeriesEpisode>,
+    onUsedEpisodeCount: () -> Int,
     onSearchFilmCopies: suspend (FilmCandidate) -> List<LicensedFilmCopy>,
     onDownloadFilmCopy: suspend (LicensedFilmCopy) -> Uri,
     onOpenFilmSourcePage: (String) -> Unit,
@@ -414,6 +420,10 @@ private fun ContentFarmScreen(
     var adDescription by rememberSaveable { mutableStateOf("") }
     var filmQuery by rememberSaveable { mutableStateOf("") }
     var filmResults by remember { mutableStateOf<List<FilmCandidate>>(emptyList()) }
+    var seriesResults by remember { mutableStateOf<List<SeriesShow>>(emptyList()) }
+    var selectedSeries by remember { mutableStateOf<SeriesShow?>(null) }
+    var seriesEpisodes by remember { mutableStateOf<List<SeriesEpisode>>(emptyList()) }
+    var usedEpisodeCount by remember { mutableIntStateOf(onUsedEpisodeCount()) }
     var selectedFilm by remember { mutableStateOf<FilmCandidate?>(null) }
     var filmCopies by remember { mutableStateOf<List<LicensedFilmCopy>>(emptyList()) }
     var rightsConfirmed by rememberSaveable { mutableStateOf(false) }
@@ -507,16 +517,19 @@ private fun ContentFarmScreen(
             Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(9.dp)) {
                 Text("КИНОПОИСК 1980–2026", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
                 Text("Найди фильм в каталоге и добавь его в историю производства. Уже использованные фильмы JARVIS будет помечать и пропускать.", color = Color(0xFFA9BCD4), fontSize = 11.sp)
-                OutlinedTextField(value = filmQuery, onValueChange = { filmQuery = it }, label = { Text("Название фильма") }, placeholder = { Text("Например, Terminator") }, modifier = Modifier.fillMaxWidth(), singleLine = true)
+                OutlinedTextField(value = filmQuery, onValueChange = { filmQuery = it }, label = { Text("Тема, жанр или название") }, placeholder = { Text("Например: дружба молодёжи, приключения, фантастика") }, modifier = Modifier.fillMaxWidth(), minLines = 1, maxLines = 3)
                 Button(onClick = {
                     if (filmQuery.trim().length < 2) status = "Введи название фильма для поиска"
                     else if (!busy) {
                         busy = true
-                        status = "Ищу фильмы в открытом каталоге 1980–2026…"
+                        status = "Ищу фильмы и сериалы по теме, жанру и названию…"
                         scope.launch {
                             try {
                                 filmResults = onSearchFilms(filmQuery)
-                                status = "Найдено фильмов: ${filmResults.size}. Выбери нужный фильм."
+                                seriesResults = onSearchSeries(filmQuery)
+                                selectedSeries = null
+                                seriesEpisodes = emptyList()
+                                status = "Найдено фильмов: ${filmResults.size}; сериалов по теме и названию: ${seriesResults.size}. Выбери результат."
                             } catch (error: Exception) {
                                 status = "Поиск фильмов не удался: ${error.message ?: "ошибка сети"}"
                             }
@@ -525,6 +538,7 @@ private fun ContentFarmScreen(
                     }
                 }, enabled = !busy, modifier = Modifier.fillMaxWidth()) { Text("ИСКАТЬ ФИЛЬМЫ") }
                 Text("Уже использовано фильмов: $usedFilmCount", color = Color(0xFF9DB8D4), fontSize = 11.sp)
+                Text("Использовано эпизодов: $usedEpisodeCount", color = Color(0xFF9DB8D4), fontSize = 11.sp)
                 selectedFilm?.let { film ->
                     Text("Выбран: ${film.title} (${film.year})", color = Color(0xFF72D6A0), fontWeight = FontWeight.Bold, fontSize = 12.sp)
                     OutlinedButton(
@@ -635,6 +649,45 @@ private fun ContentFarmScreen(
                         TextButton(onClick = { if (!used) selectedFilm = film }, enabled = !used) { Text(if (used) "ПРОПУСК" else "ВЫБРАТЬ") }
                     }
                     HorizontalDivider(color = Color(0xFF263A55))
+                }
+                if (seriesResults.isNotEmpty()) {
+                    HorizontalDivider(color = Color(0xFF263A55))
+                    Text("СЕРИАЛЫ ПО ТЕМЕ И ЖАНРУ", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    seriesResults.forEach { show ->
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(show.name, color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 13.sp)
+                            Text(listOfNotNull(show.premiered?.take(4), show.genres.takeIf { it.isNotEmpty() }?.joinToString()).joinToString(" • "), color = Color(0xFF8EB5D9), fontSize = 10.sp)
+                            show.summary?.takeIf { it.isNotBlank() }?.let { Text(it.take(260), color = Color(0xFFA9BCD4), fontSize = 10.sp) }
+                            OutlinedButton(enabled = !busy, onClick = {
+                                selectedSeries = show
+                                busy = true
+                                status = "Загружаю эпизоды сериала «${show.name}»…"
+                                scope.launch {
+                                    try {
+                                        seriesEpisodes = onSearchSeriesEpisodes(show.id, filmQuery)
+                                        usedEpisodeCount = onUsedEpisodeCount()
+                                        status = "Найдено неиспользованных эпизодов: ${seriesEpisodes.size}. Повторно использованные скрыты."
+                                    } catch (error: Exception) {
+                                        status = "Не удалось загрузить эпизоды: ${error.message ?: "ошибка"}"
+                                    } finally { busy = false }
+                                }
+                            }, modifier = Modifier.fillMaxWidth()) { Text("ПОКАЗАТЬ СЕЗОНЫ И ЭПИЗОДЫ") }
+                        }
+                        HorizontalDivider(color = Color(0xFF263A55))
+                    }
+                }
+                selectedSeries?.let { show ->
+                    Text("ЭПИЗОДЫ: ${show.name}", color = Color(0xFF83CFFF), fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    if (seriesEpisodes.isEmpty()) Text("Подходящие неиспользованные эпизоды не найдены. Попробуй другую тему или сериал.", color = Color(0xFFA9BCD4), fontSize = 11.sp)
+                    seriesEpisodes.take(30).forEach { episode ->
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text("С${episode.season} • Э${episode.number}: ${episode.name}", color = Color.White, fontWeight = FontWeight.SemiBold, fontSize = 12.sp)
+                            Text("Дата: ${episode.premiered ?: "не указана"} • ID эпизода: ${episode.id}", color = Color(0xFF8EB5D9), fontSize = 10.sp)
+                            episode.summary?.takeIf { it.isNotBlank() }?.let { Text(it.take(240), color = Color(0xFFA9BCD4), fontSize = 10.sp) }
+                        }
+                        HorizontalDivider(color = Color(0xFF263A55))
+                    }
+                    Text("Каталог показывает описания эпизодов, но не сами видеофайлы и не разрешение на их использование.", color = Color(0xFFFFC27A), fontSize = 10.sp)
                 }
                 Text("Поиск видеокопий пока работает через Internet Archive. Автозагрузка допускается только для CC0, Public Domain Mark, CC BY и CC BY-SA; лицензия в архиве указана загрузившим пользователем и требует проверки на странице источника. NC/ND и неизвестные лицензии не загружаются.", color = Color(0xFF7F94AE), fontSize = 10.sp)
             }
