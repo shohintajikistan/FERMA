@@ -6,6 +6,7 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.net.URI
 import java.net.URLEncoder
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
@@ -63,11 +64,15 @@ object LegalFilmCopySearch {
         }
 
     fun isReusableLicense(value: String): Boolean {
-        val license = value.lowercase()
-        return license.contains("creativecommons.org/publicdomain/mark") ||
-            license.contains("creativecommons.org/publicdomain/zero") ||
-            Regex("creativecommons\\.org/licenses/by(/[0-9.]+)?/?$").containsMatchIn(license) ||
-            Regex("creativecommons\\.org/licenses/by-sa(/[0-9.]+)?/?$").containsMatchIn(license)
+        val parsed = runCatching { URI(value.trim()) }.getOrNull() ?: return false
+        if (!parsed.scheme.equals("https", ignoreCase = true)) return false
+        if (!parsed.host.equals("creativecommons.org", ignoreCase = true)) return false
+        if (parsed.port != -1 && parsed.port != 443) return false
+        val path = parsed.path.trimEnd('/').lowercase()
+        return path == "/publicdomain/mark/1.0" ||
+            path == "/publicdomain/zero/1.0" ||
+            Regex("^/licenses/by(/[0-9.]+)?$").matches(path) ||
+            Regex("^/licenses/by-sa(/[0-9.]+)?$").matches(path)
     }
 
     suspend fun download(context: Context, copy: LicensedFilmCopy): Uri =
